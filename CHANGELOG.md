@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.1.30
+
+[compare changes](https://github.com/zephkelly/nuxt-frogger/compare/v0.1.29...v0.1.30)
+
+### 🚀 Enhancements
+
+- Performance monitoring and alerting ([6de7f92](https://github.com/zephkelly/nuxt-frogger/commit/6de7f92))
+
+### 📖 Documentation
+
+- Add performance tracking to vitepress docs ([4a59551](https://github.com/zephkelly/nuxt-frogger/commit/4a59551))
+
+### ❤️ Contributors
+
+- Zephkelly <masterevank@gmail.com>
+
 ## v0.1.29
 
 [compare changes](https://github.com/zephkelly/nuxt-frogger/compare/v0.1.28...v0.1.29)

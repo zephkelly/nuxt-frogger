@@ -114,6 +114,7 @@ export default defineNitroPlugin((nitroApp) => {
             stack: globalErrorCaptureConfig.includeStack !== false ? error.stack : undefined,
             origin,
             uncaught: true,
+            fatal: true,
             name: error.name,
             cause: error.cause,
         });

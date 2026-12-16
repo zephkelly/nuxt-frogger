@@ -88,6 +88,12 @@ function resolveSampleRate(value: number | undefined): number {
     return Math.min(1, Math.max(0, value))
 }
 
+function resolveRequestAggregate(value: boolean | { windowMs?: number } | undefined): { windowMs: number } | false {
+    if (!value) return false
+    const windowMs = value === true ? undefined : value.windowMs
+    return { windowMs: Math.max(1000, windowMs ?? 10000) }
+}
+
 /** Normalise a metric `file` entry. Server-only. */
 function normalizeMetricFile(t: MetricFileTransportConfig): ResolvedMetricServerTransport {
     const { type: _type, name, ...fileOptions } = t
@@ -235,7 +241,7 @@ export function resolveMetricsOptions(
             : { intervalMs: Math.max(1000, runtimeInput.intervalMs ?? 15000) },
         requests: requestsInput === false
             ? false
-            : { serverTiming: requestsInput.serverTiming ?? false },
+            : { aggregate: resolveRequestAggregate(requestsInput.aggregate) },
         deviceStats: opts.deviceStats !== false,
         sampleRate: resolveSampleRate(opts.sampleRate),
         maxEventsPerPage: opts.maxEventsPerPage ?? DEFAULT_MAX_EVENTS_PER_PAGE,

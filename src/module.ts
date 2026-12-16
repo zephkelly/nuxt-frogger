@@ -530,6 +530,7 @@ export default defineNuxtModule<ModuleOptions>({
 
             addServerPlugin(resolver.resolve('./runtime/server/plugins/log-queue.server'))
             addServerPlugin(resolver.resolve('./runtime/server/plugins/trace-headers.server'))
+            addServerPlugin(resolver.resolve('./runtime/server/plugins/lifecycle.server'))
 
             addServerHandler({
                 route: '/api/_frogger/logs',

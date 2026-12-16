@@ -55,13 +55,18 @@ export interface MetricsOptions {
      */
     requests?: boolean | {
         /**
-         * Emit `Server-Timing` response headers from the request's completed
-         * spans, so browser devtools show the server breakdown inline.
-         * Dev-only by default; it is a response-header cost on every request.
+         * Send one latency histogram per route, method and status class each
+         * window (`http.server.request.summary`) instead of a point per
+         * request, with the slowest requests kept as exemplars. Route count is
+         * not limited by the registry's label cap, and requests that matched
+         * no route are counted as `(unmatched)`.
          *
          * @default false
          */
-        serverTiming?: boolean
+        aggregate?: boolean | {
+            /** Window length in ms. @default 10000 */
+            windowMs?: number
+        }
     }
 
     /**
@@ -120,7 +125,7 @@ export interface MetricsOptions {
  * normalised so downstream wiring never re-derives on/off state.
  */
 export interface ResolvedRequestMetrics {
-    serverTiming: boolean
+    aggregate: { windowMs: number } | false
 }
 
 export interface ResolvedRuntimeMetrics {

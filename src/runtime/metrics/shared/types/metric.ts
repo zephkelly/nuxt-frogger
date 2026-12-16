@@ -11,6 +11,9 @@ import type { FroggerResource } from '../../../shared/types/resource'
  * file or the downstream store) - nothing here is ever pre-aggregated into a
  * series at ingest, which is the cardinality/`metric→trace`-severing footgun
  * that killed Sentry's pre-aggregated custom metrics.
+ *
+ * The one exception is opt-in: `metrics.requests.aggregate` folds request
+ * timings into {@link RequestSummary} points, keeping the slowest as exemplars.
  */
 
 /** Locked at definition - never inferred, never changed after the fact. */
@@ -22,6 +25,27 @@ export type MetricKind = 'counter' | 'gauge' | 'histogram'
  * user input - those belong in {@link MetricObject.attr}.
  */
 export type MetricLabels = Record<string, string | number | boolean>
+
+/** One of the slowest requests behind a summary point. */
+export interface RequestExemplar {
+    /** Epoch milliseconds the request finished. */
+    time: number
+    durationMs: number
+    status: number
+    traceId?: string
+}
+
+/** A latency histogram over many requests. All durations are milliseconds. */
+export interface RequestSummary {
+    count: number
+    sum: number
+    min: number
+    max: number
+    /** Upper bucket bounds; `counts` has one more entry, for anything slower than the last. */
+    bounds: number[]
+    counts: number[]
+    exemplars: RequestExemplar[]
+}
 
 export interface MetricObject {
     /**
@@ -104,4 +128,7 @@ export interface MetricObject {
      * `delta`, `navigationType`).
      */
     attr?: Record<string, string | number | boolean>
+
+    /** Present on `http.server.request.summary` points only; `value` is then the mean. */
+    summary?: RequestSummary
 }

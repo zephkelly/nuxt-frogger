@@ -96,6 +96,11 @@ argument position), never by sniffing a `context` property — `context` is a le
 headers into `event.context.frogger`. Client↔server handoff means "last log on the client is the
 parent of the first log on the server" (and vice-versa).
 
+**Lifecycle logs:** [lifecycle server plugin](src/runtime/server/plugins/lifecycle.server.ts) sends one
+`frogger.lifecycle` log at boot (`event: 'started'`, pid, instance id, version) and one on Nitro `close`
+(`event: 'stopping'`, signal). Skipped in dev and prerender. A collector matches on that message, so do not
+rename it. An uncaught exception's log carries `fatal: true`.
+
 **A logger that has not logged yet reserves its first span id.** `getHeaders()` used to advertise
 `lastSpanId`, but a child is SEEDED with its parent's span id, so calling it at the top of a span
 (before that span logs) advertised the PARENT's row: the downstream request became a sibling of the
@@ -153,7 +158,16 @@ zero mutable state** with it: separate wire type ([`MetricObject`](src/runtime/m
   detail (id, delta, navigationType); device context is transmitted **once per batch**, then
   denormalised onto each point at server ingest (`source`/`context`/`session`/`user`, `??=` so relay
   hops stay idempotent, and `source` is the **origin app**, matching `log.source`). Raw events stored,
-  **aggregate on read**, never pre-aggregated at ingest.
+  **aggregate on read**, never pre-aggregated at ingest (request summaries below are the opt-in exception).
+- **Request metrics** (`metrics.requests`, off by default): [server/utils/request-recorder.ts](src/runtime/metrics/server/utils/request-recorder.ts)
+  times each request from the `request` hook to the response's `finish`, never `afterResponse` alone:
+  Nitro's error handler sends the response itself and h3 then skips `afterResponse`, so thrown 4xx/5xx
+  would vanish. `text/event-stream` responses are skipped. Per-point mode records
+  `http.server.request.duration` and drops unmatched routes. `requests.aggregate` instead folds into
+  [shared/utils/request-aggregate.ts](src/runtime/metrics/shared/utils/request-aggregate.ts) and enqueues one
+  `http.server.request.summary` per minute, method, route and status class each window (`summary`
+  holds count/sum/min/max, millisecond buckets and the 3 slowest as exemplars). Summaries bypass the
+  registry, so its 200-label cap does not apply; unmatched counts as `(unmatched)`, OPTIONS is skipped.
 - **Scrubbing**: `labels`/`attr`/batch `context` pass through the log pipeline's own ruleset in
   `ServerMetricsQueueService.enqueueBatch` ([scrub-metric-batch.ts](src/runtime/metrics/shared/utils/scrub-metric-batch.ts)),
   the one hop every point crosses whether recorded locally or relayed. `LogScrubber.scrubRecord()` is

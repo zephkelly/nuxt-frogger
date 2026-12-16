@@ -166,10 +166,6 @@ falling back to the path. Frogger's own `/api/_frogger/*` routes are excluded
 too, since instrumenting the ingest route is a feedback loop.
 :::
 
-`{ requests: { serverTiming: true } }` additionally sets a `Server-Timing`
-response header from the request's completed spans, so browser devtools show
-the server breakdown inline.
-
 ## Node runtime health
 
 `metrics: { runtime: true }` samples the Node process itself from
@@ -261,7 +257,7 @@ metrics: {
 
   // Per-request server instrumentation from Nitro's response hooks:
   // http.server.request.duration, labelled by route pattern, method and status.
-  // Off by default. `{ serverTiming: true }` also sets a Server-Timing header.
+  // Off by default.
   requests: false,
 
   // Node runtime health from node:perf_hooks: event-loop delay percentiles,

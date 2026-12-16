@@ -166,6 +166,44 @@ falling back to the path. Frogger's own `/api/_frogger/*` routes are excluded
 too, since instrumenting the ingest route is a feedback loop.
 :::
 
+### Aggregating per route
+
+A point per request grows with traffic. `aggregate` sends one latency histogram
+per route, method and status class for each window instead, as
+`http.server.request.summary`.
+
+```ts
+metrics: {
+  requests: { aggregate: true },  // 10s windows
+  // requests: { aggregate: { windowMs: 60000 } },
+}
+```
+
+Each point has `http.request.method`, `http.route` and
+`http.response.status_class` (`2xx`, `5xx`) as labels, and the mean duration in
+milliseconds as its `value`. Its `summary` holds:
+
+| Field | Contents |
+| --- | --- |
+| `count`, `sum`, `min`, `max` | Totals for the window, durations in milliseconds. |
+| `bounds`, `counts` | Upper bucket bounds from 5 ms to 10 s, and the requests in each. The last count is everything slower. |
+| `exemplars` | The 3 slowest requests, each with its time, duration, status and trace id when it has one. |
+
+In this mode:
+
+- A request with no matched route is counted under `(unmatched)`.
+- `OPTIONS` requests are not counted.
+- A window never crosses a minute boundary, and what is pending is sent on
+  shutdown.
+- The route labels are not subject to the registry's label cap.
+
+`text/event-stream` responses are left out in both modes.
+
+::: warning Receiver support
+The histogram is in `summary`. A receiver that does not read it stores only the
+mean, one row per point. Upgrade nuxt-observe before turning this on.
+:::
+
 ## Node runtime health
 
 `metrics: { runtime: true }` samples the Node process itself from
@@ -257,7 +295,8 @@ metrics: {
 
   // Per-request server instrumentation from Nitro's response hooks:
   // http.server.request.duration, labelled by route pattern, method and status.
-  // Off by default.
+  // Off by default. `{ aggregate: true }` sends one histogram per route and
+  // window instead of a point per request.
   requests: false,
 
   // Node runtime health from node:perf_hooks: event-loop delay percentiles,

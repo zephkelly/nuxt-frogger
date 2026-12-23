@@ -18,6 +18,7 @@ export default defineNuxtConfig({
         channels: {
             audit: { delivery: 'sync', scrub: false },
             activity: { client: true },
+            usage: { batch: { maxAge: 1000 } },
         },
     },
 })
@@ -28,6 +29,7 @@ export default defineNuxtConfig({
 | `delivery` | `'batch'` | `'sync'` makes `emit` wait for your transports. `'batch'` queues and resolves at once |
 | `client` | `false` | Whether a browser may emit on it |
 | `scrub` | `true` | Apply the module's [scrub rules](./scrubbing.md) to `data` |
+| `batch` | the module's `batch` | This channel's own [batch timing](#batch-timing) on the server |
 
 Names are lowercase letters, digits, `-` and `_`. `log` and `metric` are
 reserved. A bad entry fails the build, so a channel is never left out in
@@ -60,6 +62,36 @@ To hand on rows you parsed yourself, such as a legacy endpoint's body, use
 await froggerChannel('activity').ingest(rows, { stamp: { user } })
 // { accepted: 3, delivered: [] }
 ```
+
+## Batch timing
+
+A `batch` channel follows the module's `batch`, which by default can hold an
+event for 15 seconds. Give a channel its own when that is too long, or too soon:
+
+```ts
+channels: {
+    usage: { batch: { maxAge: 1000, maxSize: 50 } },
+}
+```
+
+Here an event waits a second at most, or less once 50 are queued. Options you
+leave out come from the module's `batch`, except `sortingWindowMs`, which
+becomes `0`. The channel is batched even if the module sets `batch: false`.
+
+This is the server's queue. The browser's follows `public.batch`.
+
+A batch holds events from many requests, so your transport's `deliver` runs
+outside all of them: `useEvent()` finds no request there, and a database write
+joins no request's transaction. Use `delivery: 'sync'` when it has to.
+
+To deliver what is queued now, call `flush`:
+
+```ts
+await froggerChannel('usage').flush()
+```
+
+`flush` makes one attempt, and events a transport refuses then are not retried.
+You do not need it at shutdown: Frogger empties every channel when Nitro closes.
 
 ## Type the events
 
@@ -155,6 +187,52 @@ Every channel is checked before any is delivered.
 
 Before the hook, Frogger drops any `user` the browser claimed and any event on a
 channel that is not `client: true`.
+
+## Send browser events signed in
+
+Frogger posts browser events with a plain `$fetch`, which carries cookies on
+your own origin but no `Authorization` header. If your guard needs one, hand
+Frogger your app's own fetch in a client plugin:
+
+```ts
+// app/plugins/event-sender.client.ts
+export default defineNuxtPlugin(() => {
+    const { $api } = useNuxtApp()
+    const { user, token } = useAuth()
+    const isCurrent = (scope?: string) => scope === undefined || scope === user.value?.id
+
+    setFroggerEventSender({
+        scope: () => user.value?.id,
+        send: async (path, request, scope) => {
+            if (!isCurrent(scope)) throw new Error('signed in as someone else')
+            await $api(path, request)
+        },
+        exitHeaders: scope => isCurrent(scope) && token.value
+            ? { Authorization: `Bearer ${token.value}` }
+            : undefined,
+    })
+})
+```
+
+| Option | Meaning |
+| --- | --- |
+| `send` | Posts one batch. Pass `request` on unchanged: its body may already be [encoded](#one-ingest-route) |
+| `scope` | Whose events these are, read as each one is queued. Two scopes never share a post |
+| `exitHeaders` | Headers for the last post as the page closes, when `send` cannot be awaited |
+
+Events can leave after someone else has signed in, and a guard that stamps the
+signed-in user would give them to the wrong person. `send` and `exitHeaders` are
+passed the scope of the events they carry, so check it as above.
+
+Let a failed post reject with the fetch error. Frogger reads its
+`response.status`: any 4xx but a 429 drops the batch, and every other failure is
+retried a few times.
+
+Without `exitHeaders` the last post is a beacon, which cannot carry headers.
+With them it is a `keepalive` fetch.
+
+`setFroggerEventSender` is auto-imported when a channel is `client: true`, and
+does nothing on the server.
 
 ## One ingest route
 

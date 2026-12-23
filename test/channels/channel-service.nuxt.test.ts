@@ -30,6 +30,7 @@ import {
 
 const sync: ResolvedChannel = { delivery: 'sync', client: false, scrub: true }
 const batched: ResolvedChannel = { delivery: 'batch', client: true, scrub: true }
+const quick: ResolvedChannel = { ...batched, batch: { maxSize: 2, maxAge: 1000, sortingWindowMs: 0 } }
 
 interface Setup {
     transports?: ResolvedServerTransport[]
@@ -41,7 +42,7 @@ function setup({ transports = [], batch = false, scrub = false }: Setup = {}) {
     useRuntimeConfigMock.mockReturnValue({
         public: { frogger: { app: { name: 'my-app', version: '1.0.0' } } },
         frogger: {
-            channels: { audit: sync, plain: { ...sync, scrub: false }, activity: batched },
+            channels: { audit: sync, plain: { ...sync, scrub: false }, activity: batched, usage: quick },
             transports,
             batch,
             scrub,
@@ -184,6 +185,85 @@ describe('event channels', () => {
 
         expect(good.deliver).toHaveBeenCalledTimes(1)
         expect(flaky.deliver).toHaveBeenCalledTimes(2)
+    })
+
+    it('batches a channel by its own timer and size, not the module\'s', async () => {
+        vi.useFakeTimers()
+        setup({ batch: { maxSize: 100, maxAge: 60_000, sortingWindowMs: 3000 } })
+        const usage = spy('usage')
+        const activity = spy('activity')
+        addChannelTransport('usage', usage)
+        addChannelTransport('activity', activity)
+
+        await froggerChannel('usage').emit('open', {})
+        await froggerChannel('activity').emit('open', {})
+        await vi.advanceTimersByTimeAsync(999)
+        expect(usage.deliver).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(usage.deliver).toHaveBeenCalledTimes(1)
+
+        await froggerChannel('usage').emit('a', {})
+        await froggerChannel('usage').emit('b', {})
+        await vi.advanceTimersByTimeAsync(0)
+        expect(usage.deliver.mock.calls[1]![0].map(row => row.name)).toEqual(['a', 'b'])
+        expect(activity.deliver).not.toHaveBeenCalled()
+    })
+
+    it('delivers a batch outside the context of the emit that armed it', async () => {
+        vi.useFakeTimers()
+        const context = new AsyncLocalStorage<string>()
+        const seen: (string | undefined)[] = []
+        const db = () => spy('db', () => { seen.push(context.getStore()) })
+
+        addChannelTransport('usage', db())
+        await context.run('request-1', () => froggerChannel('usage').emit('open', {}))
+        await vi.advanceTimersByTimeAsync(1000)
+
+        // With batching off a `batch` channel still answers before it delivers.
+        addChannelTransport('activity', db())
+        await context.run('request-2', () => froggerChannel('activity').emit('open', {}))
+        await vi.advanceTimersByTimeAsync(0)
+
+        expect(seen).toEqual([undefined, undefined])
+    })
+
+    it('flushes one channel on request, and refuses an unknown one', async () => {
+        setup({ batch: { maxSize: 100, maxAge: 60_000, sortingWindowMs: 3000 } })
+        const usage = spy('usage')
+        const activity = spy('activity')
+        addChannelTransport('usage', usage)
+        addChannelTransport('activity', activity)
+        await froggerChannel('usage').emit('open', {})
+        await froggerChannel('activity').emit('open', {})
+
+        await froggerChannel('usage').flush()
+
+        expect(usage.deliver).toHaveBeenCalledTimes(1)
+        expect(activity.deliver).not.toHaveBeenCalled()
+        await expect(froggerChannel('nope').flush()).rejects.toThrow(/not configured/)
+    })
+
+    it('delivers one batch at a time, and a drain waits for the one under way', async () => {
+        vi.useFakeTimers()
+        const steps: string[] = []
+        addChannelTransport('usage', spy('db', async (rows) => {
+            const names = rows.map(row => row.name).join()
+            steps.push(`start ${names}`)
+            await new Promise(resolve => setTimeout(resolve, 500))
+            steps.push(`end ${names}`)
+        }))
+
+        await froggerChannel('usage').emit('a', {})
+        await vi.advanceTimersByTimeAsync(1000)
+        for (const name of ['b', 'c', 'd']) await froggerChannel('usage').emit(name, {})
+        await vi.advanceTimersByTimeAsync(100)
+        expect(steps).toEqual(['start a'])
+
+        const drained = ServerLogQueueService.getInstance().drain()
+        await vi.advanceTimersByTimeAsync(2000)
+        await drained
+
+        expect(steps).toEqual(['start a', 'end a', 'start b,c,d', 'end b,c,d'])
     })
 
     it('empties batched channels when the log queue drains', async () => {

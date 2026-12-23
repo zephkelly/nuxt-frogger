@@ -1,3 +1,4 @@
+import type { BatchOptions } from '../types/batch'
 import type { ChannelOptions, ResolvedChannel } from '../types/channels'
 import { RESERVED_CHANNELS } from '../types/channels'
 import type { IngestConfig, ResolvedIngest } from '../types/module-options'
@@ -11,10 +12,12 @@ const CHANNEL_NAME = /^[a-z][a-z0-9_-]*$/
 /**
  * Normalise the `channels` option. A bad entry throws rather than being skipped:
  * a channel carries records an app is relying on, so a build that quietly left
- * one out would lose them with no signal.
+ * one out would lose them with no signal. `batch` is what a channel's own
+ * batching fills in from.
  */
 export function resolveChannels(
     channels: Record<string, ChannelOptions> | undefined,
+    batch: BatchOptions = {},
 ): Record<string, ResolvedChannel> {
     const resolved: Record<string, ResolvedChannel> = {}
 
@@ -35,6 +38,7 @@ export function resolveChannels(
             delivery,
             client: options?.client ?? false,
             scrub: options?.scrub ?? true,
+            ...(options?.batch ? { batch: { ...batch, sortingWindowMs: 0, ...options.batch } } : {}),
         }
     }
 

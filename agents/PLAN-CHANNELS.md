@@ -54,7 +54,7 @@ import { encodeBody, decodeBody, hashName, canEncodeBody } from 'nuxt-frogger/co
 
 ### Channels
 - Options: `delivery` (`'batch'` default, `'sync'`), `client` (default false), `scrub` (default true,
-  applies the module's scrub rules to `data`). Names are `^[a-z][a-z0-9_-]*$`; `log` and `metric`
+  applies the module's scrub rules to `data`), `batch` (its own batching, below). Names are `^[a-z][a-z0-9_-]*$`; `log` and `metric`
   are reserved.
 - Wire row `EventObject { id, time, channel, name, data, trace?, source?, session?, user?, route? }`,
   batch `EventObjectBatch`, schema `frogger.events/1`. A row with no request behind it carries no
@@ -68,6 +68,11 @@ import { encodeBody, decodeBody, hashName, canEncodeBody } from 'nuxt-frogger/co
   resolved, so a caller can insist on one that must have been registered.
 - `batch`: `emit` queues and resolves at once. Failed transports alone are retried. `required` on a
   batch channel throws at registration.
+- A channel's `batch` fills in from the module's, except `sortingWindowMs`, which becomes 0. It
+  applies even when the module's `batch` is `false`. `froggerChannel(name).flush()` sends what is
+  queued now.
+- A queued delivery runs outside every request's async context: a batch mixes requests, so it must
+  not join the transaction of the one whose emit armed the timer.
 - Drain on Nitro `close` and on the crash paths the log queue already drains on.
 
 ### Transports
@@ -138,3 +143,8 @@ path (encoded batch and encoded exit beacon) in headless Chromium.
 - The Playwright captures use `route.fallback()`, so two can watch the combined route.
 - With `public.baseUrl`, the relay needs the same `ingest` config, and needs it first.
 - `fileTransport()` now takes every file transport option; it refused `channels` and `minLevel`.
+
+Added 2026-12-24 (per-channel `batch`, `flush()`, delivery outside the request): 1883 tests and
+`vue-tsc` pass. A packed build in a throwaway app delivered on the channel's own 1 s timer, and lost
+none of 120 events when stopped with a batch queued. `docs/guides/channels.md` covers these and
+`setFroggerEventSender` (owner asked, 2026-12-24).

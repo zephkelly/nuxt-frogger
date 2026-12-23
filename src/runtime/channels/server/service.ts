@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+
 import type {
     ChannelName,
     ChannelTransportOptions,
@@ -57,6 +59,10 @@ export class ServerChannelService {
     private readonly background = new Map<string, IFroggerChannelTransport[]>()
     private readonly buffers = new Map<string, BatchBuffer<EventObject>>()
     private readonly unrouted = new Set<string>()
+
+    // A batch holds many requests' rows, so it is never delivered in the context
+    // of the one whose emit armed the timer: a write would join its transaction.
+    private readonly outsideRequest = AsyncLocalStorage.snapshot()
 
     private constructor() {
         const config = useFroggerServerConfig()
@@ -120,6 +126,12 @@ export class ServerChannelService {
         }
         this.queue(name, prepared, () => this.sinks(name))
         return []
+    }
+
+    /** Send what one channel has queued now, the sorting window included. */
+    async flush(name: string): Promise<void> {
+        this.channel(name)
+        await this.buffers.get(name)?.drain()
     }
 
     /** Send everything queued, the sorting window included. */
@@ -200,19 +212,23 @@ export class ServerChannelService {
     }
 
     private queue(name: string, rows: EventObject[], targets: () => IFroggerChannelTransport[]): void {
-        if (this.batch === false) {
-            void fanOut(targets(), rows).catch(error => this.reportLoss(name, 'fan-out', rows, error))
+        const batch = this.channel(name).batch ?? this.batch
+        const send = (to: IFroggerChannelTransport[], due: EventObject[]) =>
+            this.outsideRequest(() => fanOut(to, due))
+
+        if (batch === false) {
+            void send(targets(), rows).catch(error => this.reportLoss(name, 'fan-out', rows, error))
             return
         }
 
         let buffer = this.buffers.get(name)
         if (!buffer) {
             buffer = new BatchBuffer<EventObject>({
-                ...this.batch,
+                ...batch,
                 label: `channel "${name}"`,
                 timeOf: row => row.time,
-                send: batch => fanOut(targets(), batch),
-                resend: (batch, error) => fanOut(error instanceof FanOutError ? error.failed : targets(), batch),
+                send: due => send(targets(), due),
+                resend: (due, error) => send(error instanceof FanOutError ? error.failed : targets(), due),
             })
             this.buffers.set(name, buffer)
         }

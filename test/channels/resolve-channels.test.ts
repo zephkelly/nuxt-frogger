@@ -5,7 +5,7 @@ import {
     resolveClientEndpoint,
     resolveIngest,
 } from '../../src/runtime/shared/utils/resolve-channels'
-import { resolveFroggerOptions } from '../../src/runtime/shared/utils/resolve-options'
+import { DEFAULT_BATCH, resolveFroggerOptions } from '../../src/runtime/shared/utils/resolve-options'
 import { takesChannel } from '../../src/runtime/shared/types/transports'
 import { fileTransport, memoryTransport, observeTransport } from '../../src/runtime/shared/transports/factories'
 import {
@@ -64,6 +64,22 @@ describe('resolveIngest', () => {
 })
 
 describe('resolveFroggerOptions with channels and ingest', () => {
+    it('fills a channel\'s own batch in from the module\'s, with no sorting window', () => {
+        const resolved = resolveFroggerOptions({
+            batch: { maxRetries: 2 },
+            channels: { usage: { batch: { maxAge: 1000 } }, activity: {} },
+        })
+
+        expect(resolved.channels.usage!.batch).toEqual({ ...DEFAULT_BATCH, maxRetries: 2, sortingWindowMs: 0, maxAge: 1000 })
+        expect(resolved.channels.activity).not.toHaveProperty('batch')
+    })
+
+    it('batches a channel that asks for it when the module batches nothing', () => {
+        const resolved = resolveFroggerOptions({ batch: false, channels: { usage: { batch: { sortingWindowMs: 50 } } } })
+
+        expect(resolved.channels.usage!.batch).toEqual({ ...DEFAULT_BATCH, sortingWindowMs: 50 })
+    })
+
     it('points logs and metrics at the ingest path', () => {
         const resolved = resolveFroggerOptions({ ingest: { path: '/api/q' }, metrics: true })
 

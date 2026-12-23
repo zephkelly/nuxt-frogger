@@ -1,5 +1,6 @@
 import type { H3Event } from 'h3'
 
+import type { BatchOptions } from './batch'
 import type { FroggerResource } from './resource'
 import type { TraceContext } from './trace-headers'
 
@@ -31,9 +32,14 @@ export interface ChannelOptions {
     client?: boolean
     /** Apply the module's scrub rules to `data`. @default true */
     scrub?: boolean
+    /**
+     * This channel's own batching, over the module's `batch`. Its
+     * `sortingWindowMs` then defaults to 0, so a row waits `maxAge` at most.
+     */
+    batch?: BatchOptions
 }
 
-export type ResolvedChannel = Required<ChannelOptions>
+export type ResolvedChannel = Required<Omit<ChannelOptions, 'batch'>> & Pick<ChannelOptions, 'batch'>
 
 /**
  * Augment to type events by channel and name:

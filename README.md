@@ -64,6 +64,7 @@ export default defineNuxtConfig({
         channels: {
             audit: { delivery: 'sync' },     // emit awaits your transports
             activity: { client: true },      // browsers may emit; batched
+            usage: { batch: { maxAge: 1000 } },  // batched on its own timer
         },
     },
 });

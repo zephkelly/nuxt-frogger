@@ -220,9 +220,9 @@ zero mutable state** with it: separate wire type ([`MetricObject`](src/runtime/m
 
 A config with neither `channels` nor `ingest` registers and behaves as before.
 
-**Channels** ([channels/](src/runtime/channels/)). `channels: { name: { delivery, client, scrub } }`;
+**Channels** ([channels/](src/runtime/channels/)). `channels: { name: { delivery, client, scrub, batch } }`;
 `log` and `metric` are reserved, and a bad entry **throws** at build (a channel carries records an app
-relies on, so skipping one would lose them silently). Server API: `froggerChannel(name).emit/ingest`
+relies on, so skipping one would lose them silently). Server API: `froggerChannel(name).emit/ingest/flush`
 and `addChannelTransport(name, transport, { required })`. Client: `useFroggerChannel(name).emit`,
 registered only when a channel is `client: true`. `setFroggerEventSender({ scope, send, exitHeaders })`
 replaces the queue's `$fetch`; the queue keeps one buffer per scope, and exit headers turn the beacon
@@ -233,6 +233,12 @@ into a keepalive fetch ([app/queue.ts](src/runtime/channels/app/queue.ts)).
   given the row; then the other registered ones and memory/stdout, awaited, their failures counted
   (`dropped.transportError`) and not thrown. File and HTTP are fed from a buffer, so `emit` never
   waits on the network. `batch`: everything queues, and a retry goes to the failed transports alone.
+- A channel's own `batch` fills in from the module's at build (`resolveChannels`), except
+  `sortingWindowMs`, which becomes 0 so `maxAge` is the longest a row waits. It applies even when the
+  module's `batch` is `false`.
+- **A queued delivery runs outside every request's context** (`outsideRequest`): the batch holds many
+  requests' rows, and the timer would otherwise carry the context, and the open transaction, of
+  whichever emit armed it.
 - **Registered transports run in the emitter's async context.** That is the contract that lets a
   database transport join an open transaction: do not move `sync` delivery behind a timer or queue.
 - A declarative transport takes `channels ?? ['log']`

@@ -30,6 +30,8 @@ export interface FroggerChannel<C> {
     emit<N extends EventName<C> & string>(name: N, data: EventData<C, N>, options?: EmitOptions): Promise<EmitReceipt>
     /** Hand on rows the app parsed itself, through the same delivery. */
     ingest(batch: IngestRow[] | EventObjectBatch, options?: IngestOptions): Promise<IngestReceipt>
+    /** Deliver everything this channel has queued, without waiting for its batch. */
+    flush(): Promise<void>
 }
 
 function appSource(): EventObject['source'] {
@@ -84,6 +86,10 @@ export function froggerChannel<C extends ChannelName>(channel: C): FroggerChanne
             }
 
             return { accepted: rows.length, delivered: await service.publish(channel, rows) }
+        },
+
+        async flush() {
+            await ServerChannelService.getInstance().flush(channel)
         },
     }
 }

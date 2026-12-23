@@ -668,7 +668,7 @@ export function resolveFroggerOptions(options: ModuleOptions = {}): ResolvedFrog
         )
     }
 
-    const channels = resolveChannels(options.channels)
+    const channels = resolveChannels(options.channels, defu(options.batch || {}, DEFAULT_BATCH))
     const ingest = resolveIngest(options.ingest, channels)
 
     // `public.endpoint: false` deliberately disables the client POST to the

@@ -34,6 +34,7 @@ zero-setup logger, not a distributed-microservice observability stack.
 | Dev sandbox | [playground/](playground/) |
 | Testing helpers subpath (`nuxt-frogger/testing`) | [src/testing/index.ts](src/testing/index.ts) |
 | Playwright fixtures subpath (`nuxt-frogger/playwright`) | [src/playwright/index.ts](src/playwright/index.ts) |
+| Body codec subpath (`nuxt-frogger/codec`) | [src/codec/index.ts](src/codec/index.ts) |
 | Extra build entries for the subpaths | [build.config.ts](build.config.ts) |
 
 Commands (pnpm lockfile present; scripts shell out to npm/nuxi):
@@ -64,9 +65,11 @@ Commands (pnpm lockfile present; scripts shell out to npm/nuxi):
 4. The queue POSTs a `LoggerObjectBatch` to **`/api/_frogger/logs`**.
 
 **Server ingestion + storage path:**
-5. Handler [src/runtime/server/api/logger.post.ts](src/runtime/server/api/logger.post.ts): size check →
-   rate-limit ([src/runtime/rate-limiter/](src/runtime/rate-limiter/)) → loop detection (anti-feedback via
-   `x-frogger-*` headers + batch `meta.processChain`) → `ServerLogQueueService.enqueueBatch`.
+5. Handler [src/runtime/server/api/logger.post.ts](src/runtime/server/api/logger.post.ts):
+   rate-limit ([src/runtime/rate-limiter/](src/runtime/rate-limiter/)) → bounded read, plain or encoded
+   ([read-ingest-body.ts](src/runtime/server/utils/read-ingest-body.ts)) → validation and loop detection
+   (anti-feedback via `x-frogger-*` headers + batch `meta.processChain`,
+   [log-ingest.ts](src/runtime/server/utils/log-ingest.ts)) → `ServerLogQueueService.enqueueBatch`.
 6. `ServerLogQueueService` (singleton, [src/runtime/server/services/server-log-queue.ts](src/runtime/server/services/server-log-queue.ts)):
    stamp each log's `source` from the batch envelope's `app` when it has none → scrub (skipped for rows
    carrying the `SCRUB_HANDLED` symbol from an in-process server logger, whose own scrub disposition —
@@ -213,6 +216,62 @@ zero mutable state** with it: separate wire type ([`MetricObject`](src/runtime/m
   `flushFroggerMetrics`; [src/playwright/index.ts](src/playwright/index.ts) adds
   `useFroggerMetricsCapture(page)` (reads `postData()` — beacons are `text/plain`).
 
+## Event channels, the combined route and the codec (opt-in)
+
+A config with neither `channels` nor `ingest` registers and behaves as before.
+
+**Channels** ([channels/](src/runtime/channels/)). `channels: { name: { delivery, client, scrub } }`;
+`log` and `metric` are reserved, and a bad entry **throws** at build (a channel carries records an app
+relies on, so skipping one would lose them silently). Server API: `froggerChannel(name).emit/ingest`
+and `addChannelTransport(name, transport, { required })`. Client: `useFroggerChannel(name).emit`,
+registered only when a channel is `client: true`.
+
+- [server/service.ts](src/runtime/channels/server/service.ts) owns delivery. `sync`: `required`
+  transports are awaited one at a time first and a rejection propagates with no other destination
+  given the row; then the other registered ones and memory/stdout, awaited, their failures counted
+  (`dropped.transportError`) and not thrown. File and HTTP are fed from a buffer, so `emit` never
+  waits on the network. `batch`: everything queues, and a retry goes to the failed transports alone.
+- **Registered transports run in the emitter's async context.** That is the contract that lets a
+  database transport join an open transaction: do not move `sync` delivery behind a timer or queue.
+- A declarative transport takes `channels ?? ['log']`
+  ([takesChannel](src/runtime/shared/types/transports.ts)). It shares the instance the log queue
+  built, so a file has one writer. `observe` and `shape: 'otlp-logs'` receive events as log rows
+  ([to-log-row.ts](src/runtime/channels/shared/to-log-row.ts)): observe takes log batches only.
+- Client log transports never receive channel rows: a browser-direct send would skip the guard.
+- `data` is scrubbed with the module rules unless the channel sets `scrub: false`. A loss is warned
+  with channel, transport and event names and the error message, **never row data**.
+- `emit` stamps trace, session and route pattern from the request
+  ([stamp.ts](src/runtime/channels/server/stamp.ts)), which needs `autoEventCapture`. `ingest`
+  stamps none of them: the rows are about some other request.
+- **Browser rows** ([server/ingest.ts](src/runtime/channels/server/ingest.ts)): validated, any claimed
+  `user` removed, rows for a channel that is not `client` dropped, then the `frogger:ingest` hook runs for **every** channel
+  before any is delivered, so a throw refuses the whole request.
+- Draining rides the log queue: the service registers in
+  [drain-registry.ts](src/runtime/shared/utils/drain-registry.ts), which `ServerLogQueueService.drain()`
+  runs first, while the shared transports are still open.
+
+**Combined route** ([server/api/ingest.post.ts](src/runtime/server/api/ingest.post.ts)) dispatches on
+the `logs` / `metrics` / `events` array. Metrics and channels register their handlers from their own
+server plugins ([ingest-registry.ts](src/runtime/server/utils/ingest-registry.ts)), so the route never
+imports a subsystem that is off. `ingest` set moves `public.endpoint` and the metrics endpoint onto
+`ingest.path` unless the app chose its own; the `/api/_frogger/logs` and `/metrics` routes **stay
+registered** for installed builds. `resolveIngest`
+([resolve-channels.ts](src/runtime/shared/utils/resolve-channels.ts)): a client channel with no
+`ingest` gets the default route `/api/_frogger/ingest` without moving logs onto it.
+
+**Codec** ([shared/utils/codec.ts](src/runtime/shared/utils/codec.ts)): `f1.` +
+base64url(deflate-raw(JSON)). Obfuscation only. Only posts to the app's own ingest path are encoded
+([ingest-send.ts](src/runtime/shared/utils/ingest-send.ts)); a browser without `CompressionStream`
+sends plain JSON; the server caps the inflated size as well as the received size. With
+`public.baseUrl` set, the ingest path is the relay's, so the relay needs the same `ingest` config. A page exit cannot
+await a compressor, so [pre-encoder.ts](src/runtime/shared/queue/pre-encoder.ts) encodes the front of
+each queue as it fills, and whatever arrived since goes as plain JSON. `hashName` is cyrb53 base36 and
+its output is **pinned by test**: apps store it.
+
+**One batching core.** [batch-buffer.ts](src/runtime/shared/queue/batch-buffer.ts) holds ordering,
+ceiling, scheduling, retry and drain for `BatchTransport`, the channel pipelines and the client event
+queue. The older client log and metric queues do not use it yet.
+
 ## Directory guide (`src/runtime/`)
 
 | Dir | What lives here | Start at |
@@ -224,11 +283,13 @@ zero mutable state** with it: separate wire type ([`MetricObject`](src/runtime/m
 | `app/` | Client composables, the client log queue, client plugins | [composables/useFrogger.ts](src/runtime/app/composables/useFrogger.ts) |
 | `server/` | Ingest API, server log queue service, server plugins, `getFrogger` utils | [api/logger.post.ts](src/runtime/server/api/logger.post.ts) |
 | `websocket/` | Dev WS handler, log handler, KV state layer, deduplicator | [log-handler.ts](src/runtime/websocket/log-handler.ts), [state/index.ts](src/runtime/websocket/state/index.ts) |
+| `channels/` | Event channels: server delivery and ingest, the client queue and composable | [server/service.ts](src/runtime/channels/server/service.ts) |
 | `scrubber/` | Sensitive-data redaction engine (regex rules, priorities, caching) | [index.ts](src/runtime/scrubber/index.ts) |
 | `rate-limiter/` | Multi-tier rate limiting + KV layer + escalating blocks | [index.ts](src/runtime/rate-limiter/index.ts) |
 | `app-info/` | Parse `app` option into `{ name, version }` | [parse.ts](src/runtime/app-info/parse.ts) |
 | `shared/types/` | `LoggerObject`, `LoggerObjectBatch`, options, trace types | [log.ts](src/runtime/shared/types/log.ts), [batch.ts](src/runtime/shared/types/batch.ts) |
 | `shared/utils/` | Trace headers, log-level parser, uuid (v7), config loader, resolver, batch splitter, span events, the monotonic clock (`now.ts`), the span metric sink | [resolve-options.ts](src/runtime/shared/utils/resolve-options.ts), [split-batch.ts](src/runtime/shared/utils/split-batch.ts) |
+| `shared/queue/` | The batching core and the exit pre-encoder | [batch-buffer.ts](src/runtime/shared/queue/batch-buffer.ts) |
 | `shared/transports/` | Declarative transport factories (`fileTransport`/`httpTransport`/`observeTransport`/`memoryTransport`) | [factories.ts](src/runtime/shared/transports/factories.ts) |
 | `options.ts` | Re-exports `defineFroggerOptions` + transport factories (the `#frogger/config` alias) | [options.ts](src/runtime/options.ts) |
 
@@ -240,6 +301,11 @@ zero mutable state** with it: separate wire type ([`MetricObject`](src/runtime/m
 - `froggerMetrics` / `setFroggerMetricsUser()` (metrics on only) - the manual metrics API; see the
   metrics section above. Same names on the server.
 - `useFroggerWebSocket()` — fluent dev-only live-log subscriber (`.channel().levels().types().sources().tags().onMessage().connect()`). Only registered when `websocket` **and** `serverModule` are enabled.
+
+**Channels (opt-in, see above):** `useFroggerChannel` (client); `froggerChannel`,
+`addChannelTransport` (server, also from `nuxt-frogger/transport`); the `FroggerChannels` interface
+augmented on `nuxt-frogger`; `getCapturedEvents({ store, channel, name })` and
+`clearCapturedEvents` in `nuxt-frogger/testing`.
 
 **Server (auto-imported, Nitro):**
 - `getFrogger(event?, options?)` / `getFrogger(options?, event?)` — ONE implementation ([server/utils/get-frogger.ts](src/runtime/server/utils/get-frogger.ts)) with both overload orders; h3's `isEvent()` brand check disambiguates the positions. When `autoEventCapture` is on (default), the event is grabbed via `useEvent()`; otherwise pass it explicitly. Inside `frogger.span(...)` it returns a child of the active span logger (continues the tree) instead of re-branching from the request root.
@@ -259,7 +325,7 @@ zero mutable state** with it: separate wire type ([`MetricObject`](src/runtime/m
 
 **Testing subpaths** (not auto-imported; imported directly by test files, packaged as separate `dist/` entries via [build.config.ts](build.config.ts); the tooling deps are optional peers):
 - `nuxt-frogger/testing` ([src/testing/index.ts](src/testing/index.ts)) — Vitest helpers built on the memory transport. Pure at import time (Nuxt `#imports` and `vitest` are reached only via dynamic import). Exports `MemoryTransport`/`memoryTransport` (re-export), `getCapturedLogs(opts?)` + `clearCapturedLogs(name?)` (read/clear the named registry store), `filterLogs(logs, matcher)` (the shared `{ level, type, msg, ctx, traceId }` predicate), `flushFrogger()` (drains `ServerLogQueueService` — pair with `batch: false`), `registerFroggerMatchers()` (opt-in `expect.extend({ toHaveLogged })` + a `vitest` type augmentation), and `froggerTestRuntimeConfig()`/`stubFroggerFetch()` (the `useRuntimeConfig()` value + `$fetch` stub the in-repo `*.nuxt.test.ts` files build by hand — note `mockNuxtImport` is a compile-time macro that must stay at the test-file top level).
-- `nuxt-frogger/playwright` ([src/playwright/index.ts](src/playwright/index.ts)) — Playwright fixtures. Imports only `@playwright/test` + the pure `filterLogs`. Exports `FROGGER_INTERNAL_PREFIX` (the stable `🐸 Frogger` tripwire string from [internal-log.ts](src/runtime/shared/utils/internal-log.ts)), `useFroggerCapture(page, opts?)` (routes the client→server batch POSTs, `route.continue()`s, and exposes `getLogs`/`getBatches`/`waitForLog`/`expectLog`/`clear`), and an extended `test`/`expect` with a `froggerCapture` fixture plus an opt-in `failOnFroggerInternalErrors` tripwire fixture.
+- `nuxt-frogger/playwright` ([src/playwright/index.ts](src/playwright/index.ts)) — Playwright fixtures. Imports only `@playwright/test` + the pure `filterLogs`. Exports `FROGGER_INTERNAL_PREFIX` (the stable `🐸 Frogger` tripwire string from [internal-log.ts](src/runtime/shared/utils/internal-log.ts)), `useFroggerCapture(page, opts?)` (routes the client→server batch POSTs, decodes encoded ones, `route.fallback()`s so two captures can share the combined route, and exposes `getLogs`/`getBatches`/`waitForLog`/`expectLog`/`clear`), and an extended `test`/`expect` with a `froggerCapture` fixture plus an opt-in `failOnFroggerInternalErrors` tripwire fixture.
 - Cross-dir imports in these two files carry explicit `.js` extensions on purpose: mkdist leaves out-of-entry specifiers verbatim, and the built output must resolve under plain Node ESM (Playwright loads it that way).
 
 **The logger contract** — [`IFroggerLogger`](src/runtime/logger/types.ts) (identical on client + server):
@@ -297,7 +363,7 @@ is gone too (nothing consumed it in the `getFrogger` utils — those reads were 
 
 ## Key invariants & gotchas (read before changing behavior)
 
-- **Ingest route is `/api/_frogger/logs`** (registered in [src/module.ts](src/module.ts#L339)). The default public `endpoint` constant points at it; the route stays registered even when `public.endpoint: false` disables the client POST (server-side `getFrogger`/relay still works).
+- **The log route is `/api/_frogger/logs`** (registered in [src/module.ts](src/module.ts)). The default public `endpoint` constant points at it (unless `ingest` is set); the route stays registered even when `public.endpoint: false` disables the client POST (server-side `getFrogger`/relay still works).
 - **File logging is opt-in.** A bare install constructs NO `FileTransport` and writes no `logs/` directory — logs go to console only. Add `fileTransport()` to `transports` to restore file behaviour. When `transports.server` and `transports.client` are both empty, the module emits a one-time dev warning that logs aren't persisted (skippable if you register a transport imperatively via `addGlobalTransport()`).
 - **Presets never controlled file logging.** `FROGGER_PRESETS` only toggle scrub/rateLimit/websocket/errorCapture; the minimal→full ladder is orthogonal to `transports`.
 - **Console output and transport delivery are independent paths.** The `ConsoleReporter` is registered via `addReporter()` (so it shows up in `getReporters()`); the batch/transport path is a *separate* consola reporter added directly in the `BaseFroggerLogger` constructor and never enters `customReporters`. Silencing the console therefore cannot drop a log from a transport. `consoleOutput` resolves as **per-logger option > module config > `true`** — note `?? ` semantics, not `!== false`, so an explicit per-logger `true` can re-enable the console under a module-wide `false`.
@@ -361,7 +427,7 @@ These are decisions, not accidents. Each one has a failure mode behind it.
   [docs/reference/wire-format.md](docs/reference/wire-format.md) and nuxt-observe consumes it.
 - **Route labels are always the matched PATTERN, never a raw path.** If no pattern is available,
   drop the measurement. A raw URL is unbounded cardinality.
-- **The logger tree must not import the metrics tree.** Cross-tree communication goes through the
+- **The logger tree must not import the metrics or channels trees.** Cross-tree communication goes through the
   sink indirections in [shared/utils/](src/runtime/shared/utils/): `span-metric-sink.ts`,
   `span-sink.ts`, `identity-sink.ts`. Metrics are opt-in and must stay out of a bare install's
   bundle.

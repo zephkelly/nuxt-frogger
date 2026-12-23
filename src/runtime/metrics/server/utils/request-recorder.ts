@@ -15,13 +15,17 @@ export interface RequestMetricsHost {
 }
 
 /** Times every request from Nitro's hooks, emitting a point each or a summary per window. */
-export function registerRequestMetrics(nitroApp: RequestMetricsHost, requests: ResolvedRequestMetrics): void {
+export function registerRequestMetrics(
+    nitroApp: RequestMetricsHost,
+    requests: ResolvedRequestMetrics,
+    ingestPath?: string,
+): void {
     const aggregator = requests.aggregate ? createRequestAggregator() : null
 
     const record = (event: H3Event, start: number): void => {
         try {
             // Our own ingest: a metric about the metrics POST produces the next batch.
-            if (isSelfRequest(event.path)) return
+            if (isSelfRequest(event.path, ingestPath)) return
 
             const res = event.node?.res
             // A stream's duration is how long the client stayed, not how long the server took.

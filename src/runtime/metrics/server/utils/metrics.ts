@@ -7,7 +7,7 @@ import type { TraceContext } from '../../../shared/types/trace-headers'
 
 import { ServerMetricsQueueService } from '../services/server-metrics-queue'
 import { createMetricsFacade } from '../../shared/api/facade'
-import { traceFromLogger } from '../../shared/api/trace-of'
+import { traceFromLogger } from '../../../shared/utils/trace-of'
 import { getActiveLogger } from '../../../logger/active-context.server'
 
 /**

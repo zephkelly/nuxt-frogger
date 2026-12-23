@@ -7,7 +7,7 @@ and any backend you point it at consume this and nothing else.
 This page is the contract. It is versioned alongside `meta.schema`, and it says
 which fields a reader may assume are present.
 
-**Current version: `frogger.logs/1`, `frogger.metrics/1`.**
+**Current version: `frogger.logs/1`, `frogger.metrics/1`, `frogger.events/1`.**
 
 ## Versioning
 
@@ -200,6 +200,65 @@ The single most important distinction in the metric format:
 referenced trace's logs may not exist — a sampled-out session still emits
 metrics — so a reader must treat a missing trace as normal.
 
+## The event envelope
+
+[Channel events](../guides/channels.md) travel in their own envelope:
+
+```json
+{
+  "events": [
+    {
+      "id": "0192f0c1-...",
+      "time": 1787920000000,
+      "channel": "audit",
+      "name": "invoice.void",
+      "data": { "invoiceId": "inv_1" },
+      "trace": { "traceId": "4bf9...", "spanId": "00f0..." },
+      "source": { "name": "shop", "version": "2.1.0" },
+      "session": { "id": "0192f0...", "sampled": true },
+      "user": "user-42",
+      "route": "/invoices/:id"
+    }
+  ],
+  "app": { "name": "shop", "version": "2.1.0" },
+  "session": { "id": "0192f0...", "sampled": true },
+  "meta": { "schema": "frogger.events/1", "time": 1787920000000 }
+}
+```
+
+| Field | Type | Always present | Notes |
+| --- | --- | --- | --- |
+| `id` | `string` (uuidv7) | yes | Dedupe key |
+| `time` | `number` (epoch ms) | yes | Clamped on a browser's rows, as for logs |
+| `channel` | `string` | yes | |
+| `name` | `string` | yes | At most 200 characters from a browser |
+| `data` | any JSON | yes | Scrubbed unless the channel sets `scrub: false` |
+| `trace` | `{ traceId, spanId, flags? }` | with a request or span | Never fabricated |
+| `source` | `{ name, version }` | when `app` is set | |
+| `session` | `{ id, sampled }` | when known | |
+| `user` | `string` | when stamped | Stamped on the server. A browser's claim is dropped |
+| `route` | `string` (pattern) | when known | |
+
+`httpTransport` posts this envelope. `observeTransport()` and
+`shape: 'otlp-logs'` receive each event as a log row instead: `msg` is the event
+name and `ctx` is `{ channel, data }`.
+
+## The combined route and encoded bodies
+
+With [`ingest`](../guides/channels.md#one-ingest-route) configured, logs,
+metrics and events are posted to one path. The receiver tells them apart by
+which array the body carries: `logs`, `metrics` or `events`.
+
+A body is either plain JSON or encoded:
+
+```
+f1.<base64url(deflate-raw(JSON))>
+```
+
+An encoded body is sent as `text/plain;charset=UTF-8`. `f1.` is the version of
+the encoding, separate from `meta.schema`. It is obfuscation, not encryption:
+the decoder ships in every bundle.
+
 ## Deduplication and ordering
 
 Every record carries a **uuidv7 `id`**, minted where the record was constructed
@@ -235,6 +294,17 @@ The `/api/_frogger/logs` route enforces:
 
 Malformed bodies return `400 FROGGER_BAD_BODY`; malformed records return
 `400 FROGGER_BAD_LOG`.
+
+The combined route applies the same limits, and caps an encoded body at 1 MiB
+both as received and once inflated. A runtime with no `DecompressionStream`
+answers an encoded body with `415 FROGGER_ENCODING_UNSUPPORTED`. For events:
+
+| Limit | Value | On breach |
+| --- | --- | --- |
+| Events per batch | 1000 | `400 FROGGER_BATCH_TOO_LARGE` |
+| `data` per event | 32 KiB | `400 FROGGER_BAD_EVENT` |
+| `time` window | `[now - 24h, now + 5m]` | Clamped |
+| Channel not `client: true` | | Those rows are dropped and counted |
 
 ## OTLP
 

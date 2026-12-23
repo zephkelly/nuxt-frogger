@@ -1,6 +1,7 @@
 import type { LogType } from 'consola'
 
 import type { AppInfoOptions } from '../../app-info/types'
+import type { ResolvedChannel } from './channels'
 import type { BatchOptions } from './batch'
 import type { LogContext } from './log'
 import type { FroggerResource } from './resource'
@@ -53,6 +54,10 @@ export interface FroggerPublicRuntimeConfig {
     transports: ResolvedHttpTransport[]
     /** Present ONLY when the metrics subsystem is enabled. */
     metrics?: FroggerPublicMetricsConfig
+    /** Present ONLY with a combined ingest route. */
+    ingest?: { path: string, encode: boolean, shared: boolean }
+    /** Names a browser may emit on. Server-only channels are not listed here. */
+    channels?: string[]
 }
 
 export interface FroggerPublicMetricsConfig {
@@ -79,6 +84,8 @@ export interface FroggerServerRuntimeConfig {
     websocket: WebsocketOptions | false
     scrub: ScrubberOptions | false
     errorCapture: GlobalErrorCaptureOptions['server'] | false
+    channels?: Record<string, ResolvedChannel>
+    ingest?: { path: string }
     metrics?: {
         transports: ResolvedMetricServerTransport[]
         batch: BatchOptions | false

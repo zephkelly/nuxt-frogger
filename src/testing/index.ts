@@ -27,14 +27,18 @@ import {
     clearMetricsStore,
 } from '../runtime/metrics/_transports/memory-metrics-transport.js'
 import { metricMemoryTransport } from '../runtime/metrics/shared/transports/factories.js'
+import { getEventStore, clearEventStore } from '../runtime/channels/server/event-store.js'
+import { runBeforeDrain } from '../runtime/shared/utils/drain-registry.js'
 
 import type { LoggerObject } from '../runtime/shared/types/log.js'
 import type { MetricObject, MetricKind } from '../runtime/metrics/shared/types/metric.js'
+import type { EventObject } from '../runtime/shared/types/channels.js'
 
 export { MemoryTransport, memoryTransport }
 export { MetricsMemoryTransport, metricMemoryTransport }
 export type { LoggerObject }
 export type { MetricObject, MetricKind }
+export type { EventObject }
 
 /** The default registry key used when a memory transport is added without a `name`. */
 export const DEFAULT_CAPTURE_NAME = 'memory'
@@ -138,7 +142,8 @@ export function clearCapturedLogs(name: string | undefined = DEFAULT_CAPTURE_NAM
 }
 
 /**
- * Force the server log queue to drain synchronously.
+ * Force the server log queue to drain synchronously, and every batched channel
+ * with it.
  *
  * Frogger batches server-side, so a log written mid-test may still be sitting in
  * the `BatchTransport` window when you assert. Await this first. Pairs with the
@@ -151,7 +156,67 @@ export async function flushFrogger(): Promise<void> {
     const { ServerLogQueueService } = await import(
         '../runtime/server/services/server-log-queue.js'
     )
+    await runBeforeDrain()
     await ServerLogQueueService.getInstance().flush()
+}
+
+// --- Event capture -----------------------------------------------------------
+
+/** Every field is optional; all present fields must match. */
+export interface EventMatcher {
+    channel?: string
+    /** Exact event name, or a pattern. */
+    name?: string | RegExp
+    /** Subset match against `data`: every listed key must deep-equal the event's. */
+    data?: Record<string, unknown>
+    traceId?: string
+}
+
+export interface GetCapturedEventsOptions extends EventMatcher {
+    /** Registry key of the memory transport. @default {@link DEFAULT_CAPTURE_NAME} */
+    store?: string
+}
+
+function matchesOneEvent(event: EventObject, matcher: EventMatcher): boolean {
+    if (matcher.channel !== undefined && event.channel !== matcher.channel) return false
+
+    if (matcher.name !== undefined) {
+        const matches = matcher.name instanceof RegExp
+            ? matcher.name.test(event.name)
+            : event.name === matcher.name
+        if (!matches) return false
+    }
+
+    if (matcher.data !== undefined) {
+        const data = (event.data ?? {}) as Record<string, unknown>
+        for (const key of Object.keys(matcher.data)) {
+            if (!deepEqual(data[key], matcher.data[key])) return false
+        }
+    }
+
+    return matcher.traceId === undefined || event.trace?.traceId === matcher.traceId
+}
+
+export function filterEvents(events: EventObject[], matcher: EventMatcher = {}): EventObject[] {
+    return events.filter(event => matchesOneEvent(event, matcher))
+}
+
+/**
+ * Read the channel events captured by a memory transport that lists the channel
+ * in its `channels`.
+ *
+ * ```ts
+ * const binds = getCapturedEvents({ store: 'test', channel: 'audit' })
+ * ```
+ */
+export function getCapturedEvents(options: GetCapturedEventsOptions = {}): EventObject[] {
+    const { store = DEFAULT_CAPTURE_NAME, ...matcher } = options
+    return filterEvents(getEventStore(store), matcher)
+}
+
+/** Clear one store's captured events, or every store when called with no argument. */
+export function clearCapturedEvents(name: string | undefined = DEFAULT_CAPTURE_NAME): void {
+    clearEventStore(name)
 }
 
 // --- Metrics capture (parallel to the log capture above) ---------------------

@@ -10,6 +10,7 @@ import { registerRequestMetrics } from '../utils/request-recorder'
  */
 //@ts-ignore
 export default defineNitroPlugin((nitroApp) => {
-    const requests = useFroggerServerConfig().metrics?.requests
-    if (requests) registerRequestMetrics(nitroApp, requests)
+    const config = useFroggerServerConfig()
+    const requests = config.metrics?.requests
+    if (requests) registerRequestMetrics(nitroApp, requests, config.ingest?.path)
 })

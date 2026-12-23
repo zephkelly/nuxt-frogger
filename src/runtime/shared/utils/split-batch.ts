@@ -36,31 +36,39 @@ export function splitLoggerBatch(
         : 0
     const byteBudget = maxBytes ? Math.max(0, maxBytes - envelopeBytes) : 0
 
-    const chunks: LoggerObjectBatch[] = []
-    let current: typeof logs = []
+    // Every chunk keeps the envelope: see above.
+    return chunkByCaps(logs, caps, byteBudget)
+        .map(chunk => ({ logs: chunk, app: batch.app, resource: batch.resource, meta: batch.meta }))
+}
+
+/** Greedy chunks by item count and by serialized size. */
+export function chunkByCaps<T>(items: T[], caps: SplitBatchCaps, byteBudget: number = caps.maxBytes ?? 0): T[][] {
+    const { maxEvents, maxBytes } = caps
+    const chunks: T[][] = []
+    let current: T[] = []
     let currentBytes = 0
 
     const flush = () => {
         if (current.length === 0) return
-        chunks.push({ logs: current, app: batch.app, resource: batch.resource, meta: batch.meta })
+        chunks.push(current)
         current = []
         currentBytes = 0
     }
 
-    for (const log of logs) {
-        const logBytes = maxBytes ? JSON.stringify(log).length + 1 : 0
+    for (const item of items) {
+        const itemBytes = maxBytes ? JSON.stringify(item).length + 1 : 0
 
         const overCount = maxEvents ? current.length >= maxEvents : false
         const overBytes = maxBytes && current.length > 0
-            ? currentBytes + logBytes > byteBudget
+            ? currentBytes + itemBytes > byteBudget
             : false
 
         if (overCount || overBytes) {
             flush()
         }
 
-        current.push(log)
-        currentBytes += logBytes
+        current.push(item)
+        currentBytes += itemBytes
     }
 
     flush()

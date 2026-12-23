@@ -39,12 +39,17 @@ export class StdoutTransport extends BaseTransport<Required<StdoutTransportOptio
     }
 
     override logBatch(logs: LoggerObject[]): void {
-        if (logs.length === 0) return;
+        this.writeRows(logs);
+    }
+
+    /** Rows of any shape, such as a channel's events. */
+    writeRows(rows: object[]): void {
+        if (rows.length === 0) return;
 
         // One write for the whole batch: a per-row write on a pipe is a syscall
         // per row, which is the difference between a sink you can leave on and
         // one you notice.
-        this.write(logs.map(log => JSON.stringify(log)).join('\n') + '\n');
+        this.write(rows.map(row => JSON.stringify(row)).join('\n') + '\n');
     }
 
     private write(payload: string): void {

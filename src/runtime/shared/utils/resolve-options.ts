@@ -5,9 +5,12 @@ import type {
     FroggerPreset,
 } from '../types/module-options'
 import {
-    DEFAULT_LOGGING_ENDPOINT,
+    DEFAULT_METRICS_ENDPOINT,
     DEFAULT_WEBSOCKET_ENDPOINT,
 } from '../types/module-options'
+import type { ResolvedIngest } from '../types/module-options'
+import type { ResolvedChannel } from '../types/channels'
+import { resolveChannels, resolveClientEndpoint, resolveIngest, resolveLogEndpoint } from './resolve-channels'
 
 import type { BatchOptions } from '../types/batch'
 import type { LogContext } from '../types/log'
@@ -285,6 +288,10 @@ export interface ResolvedFroggerOptions {
      * Independent of `preset`, like `transports`.
      */
     metrics: ResolvedMetricsOptions | false
+    /** Event channels by name. Empty when none are configured. */
+    channels: Record<string, ResolvedChannel>
+    /** The combined ingest route, or `false` when nothing needs one. */
+    ingest: ResolvedIngest | false
     /**
      * Log destinations, split by which side ships them. Server transports
      * (HTTP + file) land in `runtimeConfig.frogger` (keys stay server-side);
@@ -385,6 +392,7 @@ function normalizeHttp(t: HttpTransportConfig): ResolvedHttpTransport | null {
         headers: { ...t.headers },
         vendor: t.vendor,
         minLevel: t.minLevel,
+        ...(t.channels ? { channels: t.channels } : {}),
         shape: t.shape ?? 'frogger',
         timeout: t.timeout,
         retryOnFailure: t.retryOnFailure,
@@ -395,12 +403,13 @@ function normalizeHttp(t: HttpTransportConfig): ResolvedHttpTransport | null {
 
 /** Normalise a `file` entry into a `ResolvedFileTransport`. Server-only. */
 function normalizeFile(t: FileTransportConfig): ResolvedFileTransport {
-    const { type: _type, name, minLevel, ...fileOptions } = t
+    const { type: _type, name, minLevel, channels, ...fileOptions } = t
     return {
         type: 'file',
         name: name ?? 'file',
         minLevel,
         options: defu(fileOptions, DEFAULT_FILE) as Required<FileOptions>,
+        ...(channels ? { channels } : {}),
     }
 }
 
@@ -436,6 +445,9 @@ function normalizeObserve(t: ObserveTransportConfig): {
         maxRetries: t.maxRetries,
         retryDelay: t.retryDelay,
         minLevel: t.minLevel,
+        ...(t.channels ? { channels: t.channels } : {}),
+        // Observe accepts log batches only, so channel rows go to it as log rows.
+        eventsAs: 'logs' as const,
         maxBatchEvents: OBSERVE_MAX_BATCH_EVENTS,
         maxBodyBytes: OBSERVE_MAX_BODY_BYTES,
     }
@@ -479,7 +491,12 @@ function resolveTransports(transports: FroggerTransportConfig[] | undefined): {
 
         if (type === 'stdout') {
             const out = t as StdoutTransportConfig
-            server.push({ type: 'stdout', name: out.name ?? 'stdout', minLevel: out.minLevel })
+            server.push({
+                type: 'stdout',
+                name: out.name ?? 'stdout',
+                minLevel: out.minLevel,
+                ...(out.channels ? { channels: out.channels } : {}),
+            })
             continue
         }
 
@@ -488,7 +505,12 @@ function resolveTransports(transports: FroggerTransportConfig[] | undefined): {
             if (mem.client === true) {
                 configWarn('A `memory` transport is server-only; `client: true` is ignored.')
             }
-            server.push({ type: 'memory', name: mem.name ?? 'memory', minLevel: mem.minLevel })
+            server.push({
+                type: 'memory',
+                name: mem.name ?? 'memory',
+                minLevel: mem.minLevel,
+                ...(mem.channels ? { channels: mem.channels } : {}),
+            })
             continue
         }
 
@@ -646,11 +668,26 @@ export function resolveFroggerOptions(options: ModuleOptions = {}): ResolvedFrog
         )
     }
 
+    const channels = resolveChannels(options.channels)
+    const ingest = resolveIngest(options.ingest, channels)
+
     // `public.endpoint: false` deliberately disables the client POST to the
-    // app's own route; otherwise fall back to the default ingest endpoint.
-    const endpoint = options.public?.endpoint === false
-        ? false
-        : options.public?.endpoint ?? DEFAULT_LOGGING_ENDPOINT
+    // app's own route; a configured ingest path replaces the default one.
+    const endpoint = resolveLogEndpoint(options.public?.endpoint, ingest)
+
+    const metrics = resolveMetricsOptions(options.metrics)
+    if (metrics) {
+        metrics.public.endpoint = resolveClientEndpoint(metrics.public.endpoint, DEFAULT_METRICS_ENDPOINT, ingest)
+    }
+
+    const transports = resolveTransports(options.transports)
+    for (const transport of transports.server) {
+        for (const channel of transport.channels ?? []) {
+            if (channel !== 'log' && !channels[channel]) {
+                configWarn(`Transport "${transport.name}" takes channel "${channel}", which is not configured.`)
+            }
+        }
+    }
 
     return {
         preset,
@@ -671,8 +708,10 @@ export function resolveFroggerOptions(options: ModuleOptions = {}): ResolvedFrog
         rateLimit: normalizeToggle(rateLimit, DEFAULT_RATE_LIMIT),
         websocket: normalizeToggle(websocket, DEFAULT_WEBSOCKET),
         errorCapture: normalizeErrorCapture(errorCapture),
-        metrics: resolveMetricsOptions(options.metrics),
-        transports: resolveTransports(options.transports),
+        metrics,
+        channels,
+        ingest,
+        transports,
         public: {
             endpoint,
             baseUrl: options.public?.baseUrl,

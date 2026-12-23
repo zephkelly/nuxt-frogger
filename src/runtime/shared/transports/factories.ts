@@ -1,4 +1,3 @@
-import type { FileOptions } from '../types/file'
 import type {
     FileTransportConfig,
     HttpTransportConfig,
@@ -26,7 +25,7 @@ import type {
  * transports: [fileTransport({ directory: 'var/log' })]
  * ```
  */
-export function fileTransport(options: FileOptions & { name?: string } = {}): FileTransportConfig {
+export function fileTransport(options: Omit<FileTransportConfig, 'type'> = {}): FileTransportConfig {
     return { type: 'file', ...options }
 }
 

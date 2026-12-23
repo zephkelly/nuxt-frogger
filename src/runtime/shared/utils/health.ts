@@ -15,6 +15,8 @@ export interface FroggerDropCounts {
     retriesExhausted: number
     /** An exception inside Frogger's own machinery lost the record. */
     pipelineError: number
+    /** A channel transport rejected the row. */
+    transportError: number
 }
 
 export interface FroggerHealth {
@@ -41,6 +43,7 @@ const HEALTH: FroggerHealth = (
             rejected4xx: 0,
             retriesExhausted: 0,
             pipelineError: 0,
+            transportError: 0,
         },
     }
 )
@@ -121,6 +124,7 @@ export function resetFroggerHealth(): void {
     HEALTH.dropped.rejected4xx = 0
     HEALTH.dropped.retriesExhausted = 0
     HEALTH.dropped.pipelineError = 0
+    HEALTH.dropped.transportError = 0
     HEALTH.lastError = undefined
     HEALTH.lastErrorAt = undefined
     warnedOnFirstDrop = false

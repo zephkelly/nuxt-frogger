@@ -10,6 +10,8 @@ import type { BatchOptions } from '../../../shared/types/batch'
 import { parseAppInfoConfig } from '../../../app-info/parse'
 import { froggerInternal } from '../../../shared/utils/internal-log'
 import { splitMetricBatch } from '../../shared/utils/split-metric-batch'
+import { PreEncoder } from '../../../shared/queue/pre-encoder'
+import { BEACON_MAX_BYTES, encodedBody, encodesPost, sendOnExit, type IngestBody } from '../../../shared/utils/ingest-send'
 
 /**
  * Client metrics queue. Structurally parallel to `LogQueueService` (timer
@@ -24,11 +26,6 @@ import { splitMetricBatch } from '../../shared/utils/split-metric-batch'
  * route and any client transports (see {@link flush}); `$fetch` is used for
  * in-session sends.
  */
-
-// The ~64KB sendBeacon quota is CUMULATIVE across in-flight beacons, not
-// per-call: chunks 2..n of a split flush (and the keepalive fallback) draw on
-// the same budget, so each chunk stays well under it.
-const BEACON_MAX_BYTES = 16 * 1024
 
 /** Auto-collected vitals, exempt from the per-page custom-metric budget. */
 const RESERVED_METRIC_PREFIX = 'web.vital.'
@@ -65,6 +62,11 @@ export class MetricsQueueService {
     private retryCount: number = 0
     private nextRetryAt: number = 0
 
+    /** The combined ingest route, when the app has one. */
+    private readonly ingest: { path: string, encode: boolean } | undefined
+    /** Present only while posts to the primary are encoded. */
+    private readonly preEncoder: PreEncoder<MetricObject> | null = null
+
     constructor() {
         const config = useFroggerConfig()
         // Present only when the metrics subsystem is enabled.
@@ -93,6 +95,11 @@ export class MetricsQueueService {
         if (this.batchingEnabled && metricsConfig.batch) {
             this.maxBatchSize = metricsConfig.batch.maxSize
             this.maxBatchAge = metricsConfig.batch.maxAge
+        }
+
+        this.ingest = config.ingest
+        if (this.batchingEnabled && encodesPost(this.ingest, this.endpoint)) {
+            this.preEncoder = new PreEncoder(() => this.queue, metrics => this.buildBatch(metrics))
         }
     }
 
@@ -172,6 +179,7 @@ export class MetricsQueueService {
 
         this.queue.push(metric)
         this.scheduleSend()
+        this.preEncoder?.refresh()
     }
 
     private scheduleSend(): void {
@@ -277,10 +285,14 @@ export class MetricsQueueService {
 
         if (!primaryEligible) return
 
+        const request: IngestBody = encodesPost(this.ingest, this.endpoint)
+            ? await encodedBody(batch)
+            : { body: batch }
+
         await $fetch(this.endpoint as string, {
             baseURL: this.baseUrl || undefined,
             method: 'POST',
-            body: batch,
+            ...request,
             // The browser aborts plain fetches on unload; keepalive lets an
             // in-flight in-session send finish after page hide.
             keepalive: true,
@@ -421,41 +433,38 @@ export class MetricsQueueService {
         // its URL by hand: strip a trailing slash so the default baseUrl `/`
         // yields `/api/...`, never the protocol-relative `//api/...`.
         const primaryUrl = this.baseUrl.replace(/\/$/, '') + (this.endpoint || '')
-        const chunks = splitMetricBatch(this.buildBatch(metrics), { maxBytes: BEACON_MAX_BYTES })
+        const ready = primaryEligible ? this.preEncoder?.take(metrics) : undefined
 
-        for (const chunk of chunks) {
-            // Fresh meta per chunk (the splitter strips it) so ingest loop /
-            // staleness detection runs on beacon traffic.
-            chunk.meta = {
-                time: Date.now(),
-                processChain: this.appInfo?.name ? [this.appInfo.name] : [],
-            }
-            const body = JSON.stringify(chunk)
+        if (primaryEligible) {
+            if (ready?.body) sendOnExit(primaryUrl, ready.body, { encoded: true })
 
-            if (primaryEligible) {
-                this.exitSend(primaryUrl, body)
+            for (const body of this.exitBodies(ready?.body ? ready.rest : metrics)) {
+                sendOnExit(primaryUrl, body)
             }
+        }
+
+        if (this.clientTransports.length === 0) return
+
+        for (const body of this.exitBodies(metrics)) {
             for (const transport of this.clientTransports) {
                 this.exitSendToClientTransport(transport, body)
             }
         }
     }
 
-    /** `sendBeacon` with a `fetch(keepalive)` fallback (refused/oversize beacon). */
-    private exitSend(url: string, body: string, headers?: Record<string, string>): void {
-        if (!headers && this.tryBeacon(url, body)) return
+    /** Plain JSON bodies, each under the beacon quota. */
+    private exitBodies(metrics: MetricObject[]): string[] {
+        if (metrics.length === 0) return []
 
-        try {
-            void fetch(url, {
-                method: 'POST',
-                keepalive: true,
-                headers: { 'content-type': 'application/json', ...headers },
-                body,
-            })
-        }
-        catch {
-            // Nothing more to try on exit.
-        }
+        return splitMetricBatch(this.buildBatch(metrics), { maxBytes: BEACON_MAX_BYTES }).map((chunk) => {
+            // Fresh meta per chunk (the splitter strips it) so ingest loop /
+            // staleness detection runs on beacon traffic.
+            chunk.meta = {
+                time: Date.now(),
+                processChain: this.appInfo?.name ? [this.appInfo.name] : [],
+            }
+            return JSON.stringify(chunk)
+        })
     }
 
     /**
@@ -480,18 +489,6 @@ export class MetricsQueueService {
             ? { ...transport.headers, 'x-api-key': transport.apiKey }
             : undefined
 
-        this.exitSend(url, body, headers)
-    }
-
-    private tryBeacon(url: string, body: string): boolean {
-        if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') {
-            return false
-        }
-        try {
-            return navigator.sendBeacon(url, body)
-        }
-        catch {
-            return false
-        }
+        sendOnExit(url, body, { headers })
     }
 }

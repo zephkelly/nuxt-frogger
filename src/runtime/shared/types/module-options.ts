@@ -1,3 +1,4 @@
+import type { ChannelOptions } from './channels'
 import type { LogType } from "consola"
 import type { BatchOptions } from "./batch"
 import type { RateLimitingOptions } from "../../rate-limiter/types";
@@ -252,6 +253,22 @@ export interface ModuleOptions {
      */
     metrics?: MetricsOptions | boolean
 
+    /**
+     * Named, typed event streams beside logs and metrics. Each has its own
+     * delivery, scrubbing and transports: declarative entries opt in with their
+     * `channels` list, and code registers others with `addChannelTransport`.
+     *
+     * @default {}
+     */
+    channels?: Record<string, ChannelOptions>
+
+    /**
+     * One route for logs, metrics and channel events, at a path the app
+     * chooses, with an optional encoded body. The `/api/_frogger/*` routes stay
+     * registered for builds that still post to them.
+     */
+    ingest?: IngestConfig
+
     public?: {
         /**
          * The app's own ingest route the browser POSTs to. `false` disables the
@@ -265,9 +282,36 @@ export interface ModuleOptions {
     }
 }
 
+export interface IngestConfig {
+    /**
+     * The route, on the app that ingests and on every app that posts to it.
+     * Replaces the default log and metrics endpoints; an endpoint set
+     * explicitly to something else still wins.
+     *
+     * @default '/api/_frogger/ingest'
+     */
+    path?: string
+    /**
+     * Send client batches as a compressed, encoded body. `true` encodes in
+     * production builds only; `'always'` includes dev.
+     *
+     * @default false
+     */
+    encode?: boolean | 'always'
+}
+
+export interface ResolvedIngest {
+    path: string
+    encode: boolean | 'always'
+    /** Whether logs and metrics post here too, not only channel events. */
+    shared: boolean
+}
+
 export const APP_MOUNTED_STATE_KEY = 'frogger-app-mounted-state';
 
 export const DEFAULT_LOGGING_ENDPOINT = '/api/_frogger/logs';
+
+export const DEFAULT_INGEST_ENDPOINT = '/api/_frogger/ingest';
 
 export const DEFAULT_WEBSOCKET_ENDPOINT = '/api/_frogger/dev-ws';
 

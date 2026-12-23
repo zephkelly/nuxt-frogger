@@ -242,6 +242,22 @@ export interface ModuleOptions {
      */
     metrics?: MetricsOptions | boolean
 
+    /**
+     * Named, typed event streams beside logs and metrics. Each has its own
+     * delivery, scrubbing and transports: declarative entries opt in with their
+     * `channels` list, and code registers others with `addChannelTransport`.
+     *
+     * @default {}
+     */
+    channels?: Record<string, ChannelOptions>
+
+    /**
+     * One route for logs, metrics and channel events, at a path the app
+     * chooses, with an optional encoded body. The `/api/_frogger/*` routes stay
+     * registered for builds that still post to them.
+     */
+    ingest?: IngestConfig
+
     public?: {
         /**
          * The app's own ingest route the browser POSTs to. `false` disables the
@@ -702,7 +718,7 @@ delivered and dropped, and why:
 
 ```ts
 const { enqueued, delivered, dropped, lastError } = getFroggerHealth()
-// dropped: { overflow, rateLimited, rejected4xx, retriesExhausted, pipelineError }
+// dropped: { overflow, rateLimited, rejected4xx, retriesExhausted, pipelineError, transportError }
 ```
 
 The first drop of a process always prints, whatever the internal log level —

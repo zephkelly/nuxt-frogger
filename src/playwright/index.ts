@@ -19,6 +19,7 @@ import { test as base, expect } from '@playwright/test'
 // them verbatim and they must resolve under plain Node ESM (how Playwright loads
 // this package's built output).
 import { filterLogs, filterMetrics } from '../testing/index.js'
+import { decodeBody, isEncodedBody } from '../runtime/shared/utils/codec.js'
 
 import type { Page } from '@playwright/test'
 import type { LogMatcher, MetricMatcher } from '../testing/index.js'
@@ -42,6 +43,12 @@ export const DEFAULT_FROGGER_ENDPOINT = '/api/_frogger/logs'
 
 /** Default client→server metrics ingest route. */
 export const DEFAULT_FROGGER_METRICS_ENDPOINT = '/api/_frogger/metrics'
+
+/** A POSTed body as JSON, decoding one the app sent `f1.` encoded. */
+async function readBody(raw: string | null): Promise<unknown> {
+    if (!raw) return null
+    return isEncodedBody(raw) ? await decodeBody(raw) : JSON.parse(raw)
+}
 
 export interface FroggerCaptureOptions {
     /**
@@ -73,7 +80,9 @@ export interface FroggerCapture {
 
 /**
  * Intercept the client→server log POSTs on `page`, collecting each
- * `LoggerObjectBatch` body, and `route.continue()` so the app still works.
+ * `LoggerObjectBatch` body, and pass the request on so the app still works.
+ *
+ * With a combined ingest route, pass its path as `endpoint`.
  *
  * ```ts
  * const capture = await useFroggerCapture(page)
@@ -93,7 +102,7 @@ export async function useFroggerCapture(
         const request = route.request()
         if (request.method() === 'POST') {
             try {
-                const body = request.postDataJSON() as LoggerObjectBatch
+                const body = await readBody(request.postData()) as LoggerObjectBatch | null
                 if (body && Array.isArray(body.logs)) {
                     batches.push(body)
                 }
@@ -102,7 +111,8 @@ export async function useFroggerCapture(
                 // Malformed / non-JSON body — let it through untouched.
             }
         }
-        await route.continue()
+        // `fallback`, not `continue`: a combined route has a second capture on it.
+        await route.fallback()
     })
 
     const allLogs = (): LoggerObject[] => batches.flatMap(b => b.logs)
@@ -165,7 +175,7 @@ export interface FroggerMetricsCapture {
 
 /**
  * Intercept the client→server metric POSTs on `page`, collecting each
- * `MetricObjectBatch` body, and `route.continue()` so the app still works.
+ * `MetricObjectBatch` body, and pass the request on so the app still works.
  *
  * Metric batches may arrive as `sendBeacon` `text/plain` bodies, so the body is
  * read as a raw string and JSON-parsed (rather than `postDataJSON()`).
@@ -189,8 +199,7 @@ export async function useFroggerMetricsCapture(
         const request = route.request()
         if (request.method() === 'POST') {
             try {
-                const raw = request.postData()
-                const body = raw ? (JSON.parse(raw) as MetricObjectBatch) : null
+                const body = await readBody(request.postData()) as MetricObjectBatch | null
                 if (body && Array.isArray(body.metrics)) {
                     batches.push(body)
                 }
@@ -199,7 +208,7 @@ export async function useFroggerMetricsCapture(
                 // Malformed / non-JSON body — let it through untouched.
             }
         }
-        await route.continue()
+        await route.fallback()
     })
 
     const allMetrics = (): MetricObject[] => batches.flatMap(b => b.metrics)

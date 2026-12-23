@@ -16,6 +16,12 @@ import type { FileOptions } from './file'
 export type TransportMinLevel = LogType
 
 /**
+ * Which streams a destination takes: `'log'` for the logging pipeline and the
+ * name of each channel. Unset means `['log']`.
+ */
+export type TransportChannels = string[]
+
+/**
  * Declarative log-transport destination. Each entry in `transports` forwards
  * every log batch to an HTTP ingest URL — from the Nitro server queue
  * (`server`, default on) and/or directly from the browser log queue (`client`,
@@ -100,6 +106,8 @@ export interface HttpTransportConfig {
     retryOnFailure?: boolean
     maxRetries?: number
     retryDelay?: number
+    /** Streams this destination takes. @default ['log'] */
+    channels?: TransportChannels
 }
 
 /**
@@ -113,6 +121,8 @@ export interface FileTransportConfig extends FileOptions {
     name?: string
     /** Only write records at this level or more important. */
     minLevel?: TransportMinLevel
+    /** Streams this destination takes. @default ['log'] */
+    channels?: TransportChannels
 }
 
 /**
@@ -127,6 +137,8 @@ export interface StdoutTransportConfig {
     minLevel?: TransportMinLevel
     /** Emit from the Nitro server queue. @default true */
     server?: boolean
+    /** Streams this destination takes. @default ['log'] */
+    channels?: TransportChannels
 }
 
 /**
@@ -160,6 +172,8 @@ export interface ObserveTransportConfig {
     retryOnFailure?: boolean
     maxRetries?: number
     retryDelay?: number
+    /** Streams this destination takes. @default ['log'] */
+    channels?: TransportChannels
 }
 
 /**
@@ -194,6 +208,8 @@ export interface MemoryTransportConfig {
     server?: boolean
     /** Only capture records at this level or more important. */
     minLevel?: TransportMinLevel
+    /** Streams this destination takes. @default ['log'] */
+    channels?: TransportChannels
 }
 
 /** Any declarative transport entry, tagged by `type`. */
@@ -237,6 +253,13 @@ export interface ResolvedHttpTransport {
     minLevel?: TransportMinLevel
     /** Resolved body shape. @default 'frogger' */
     shape?: 'frogger' | 'otlp-logs'
+    /** Unset means `['log']`. */
+    channels?: TransportChannels
+    /**
+     * How channel rows are posted: a frogger event batch, or log rows for a
+     * receiver that only takes log batches. @default 'events'
+     */
+    eventsAs?: 'events' | 'logs'
 }
 
 /**
@@ -248,6 +271,8 @@ export interface ResolvedFileTransport {
     name: string
     options: Required<FileOptions>
     minLevel?: TransportMinLevel
+    /** Unset means `['log']`. */
+    channels?: TransportChannels
 }
 
 /** A normalised stdout transport as emitted into `runtimeConfig.frogger`. */
@@ -255,6 +280,8 @@ export interface ResolvedStdoutTransport {
     type: 'stdout'
     name: string
     minLevel?: TransportMinLevel
+    /** Unset means `['log']`. */
+    channels?: TransportChannels
 }
 
 /**
@@ -266,6 +293,8 @@ export interface ResolvedMemoryTransport {
     type: 'memory'
     name: string
     minLevel?: TransportMinLevel
+    /** Unset means `['log']`. */
+    channels?: TransportChannels
 }
 
 /** A server-bound transport is an HTTP, file, stdout, or memory destination. */
@@ -274,3 +303,8 @@ export type ResolvedServerTransport =
     | ResolvedFileTransport
     | ResolvedStdoutTransport
     | ResolvedMemoryTransport
+
+/** Whether a destination takes this stream. */
+export function takesChannel(transport: { channels?: TransportChannels }, channel: string): boolean {
+    return (transport.channels ?? ['log']).includes(channel)
+}

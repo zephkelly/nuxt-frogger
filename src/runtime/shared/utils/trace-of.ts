@@ -1,4 +1,4 @@
-import type { IFroggerLogger } from '../../../logger/types'
+import type { IFroggerLogger } from '../../logger/types'
 
 /**
  * The exemplar for a point recorded under `logger`.

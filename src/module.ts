@@ -12,7 +12,8 @@ import {
 
 import { defu } from 'defu'
 
-import { DEFAULT_METRICS_ENDPOINT } from './runtime/shared/types/module-options'
+import { DEFAULT_LOGGING_ENDPOINT, DEFAULT_METRICS_ENDPOINT } from './runtime/shared/types/module-options'
+import { takesChannel } from './runtime/shared/types/transports'
 import { hasPrimaryLogSink } from './runtime/shared/utils/primary-sink'
 import { resolveBuildResource } from './runtime/shared/utils/resolve-resource'
 import { parseAppInfoConfig } from './runtime/app-info/parse'
@@ -54,6 +55,22 @@ export type {
 // runtime - and its `#imports` dependencies, which do not exist at build
 // time - into the build-time module graph.
 export type { IFroggerTransport } from './runtime/logger/_transports/types'
+export type {
+    FroggerChannels,
+    ChannelOptions,
+    ChannelDelivery,
+    EventObject,
+    EventObjectBatch,
+    IFroggerChannelTransport,
+    ChannelTransportOptions,
+    EmitOptions,
+    EmitReceipt,
+    IngestRow,
+    IngestOptions,
+    IngestReceipt,
+    FroggerIngestContext,
+} from './runtime/shared/types/channels'
+export type { IngestConfig } from './runtime/shared/types/module-options'
 export type { FroggerHealth, FroggerDropCounts } from './runtime/shared/utils/health'
 
 // Metric-transport factories + config types (parallel to the log factories, and
@@ -135,6 +152,14 @@ export default defineNuxtModule<ModuleOptions>({
         const metrics = resolved.metrics;
         const metricsEnabled = metrics !== false;
 
+        const channelNames = Object.keys(resolved.channels);
+        const channelsEnabled = channelNames.length > 0;
+        const clientChannels = channelNames.filter(name => resolved.channels[name]!.client);
+        const ingest = resolved.ingest;
+        // `true` leaves dev readable in the network tab.
+        const encodeBodies = ingest !== false
+            && (ingest.encode === 'always' || (ingest.encode === true && !_nuxt.options.dev));
+
         // Resolve how loud Frogger is allowed to be about itself (build banners
         // here, internal runtime diagnostics via runtime config below).
         const internalLogLevel = resolveInternalLogLevel(
@@ -203,6 +228,8 @@ export default defineNuxtModule<ModuleOptions>({
                     errorCapture: resolved.errorCapture.client,
                     // ⚠️ apiKeys on client transports are bundle-visible.
                     transports: resolved.transports.client,
+                    ...(ingest ? { ingest: { path: ingest.path, encode: encodeBodies, shared: ingest.shared } } : {}),
+                    ...(clientChannels.length > 0 ? { channels: clientChannels } : {}),
                     // Metrics client config — present ONLY when metrics are on.
                     ...(metricsEnabled ? {
                         metrics: {
@@ -233,6 +260,8 @@ export default defineNuxtModule<ModuleOptions>({
                 websocket: resolved.websocket,
                 scrub: resolved.scrub,
                 errorCapture: resolved.errorCapture.server,
+                ...(channelsEnabled ? { channels: resolved.channels } : {}),
+                ...(ingest ? { ingest: { path: ingest.path } } : {}),
                 // Metrics server config (file/memory transports stay server-side).
                 ...(metricsEnabled ? {
                     metrics: {
@@ -295,7 +324,16 @@ export default defineNuxtModule<ModuleOptions>({
                 serverModuleEnabled,
                 endpoint: publicEndpoint,
                 baseUrl: publicBaseUrl,
+                ingestPath: ingest ? ingest.path : undefined,
             });
+
+            if (allowInternal('warn') && clientChannels.length > 0 && !serverModuleEnabled && !publicBaseUrl) {
+                console.warn(
+                    '🐸 \x1b[32mFROGGER\x1b[0m \x1b[33mWARN\x1b[0m',
+                    `Channels ${clientChannels.join(', ')} accept browser events but \x1b[36mserverModule\x1b[0m is `
+                    + `\x1b[36mfalse\x1b[0m and \x1b[36mpublic.baseUrl\x1b[0m is unset, so nothing receives them.`
+                );
+            }
 
             // Genuinely sinkless: nothing durable anywhere, warn (shown at warn
             // level and above, i.e. in dev by default, suppressed in production
@@ -315,7 +353,7 @@ export default defineNuxtModule<ModuleOptions>({
             }
 
             // Ingesting locally but nowhere durable downstream: console only.
-            if (allowInternal('warn') && serverModuleEnabled && serverTransports.length === 0) {
+            if (allowInternal('warn') && serverModuleEnabled && !serverTransports.some(t => takesChannel(t, 'log'))) {
                 console.warn(
                     '🐸 \x1b[32mFROGGER\x1b[0m \x1b[33mWARN\x1b[0m',
                     `Ingesting logs but no server transport is configured: logs stop at the \x1b[36mconsole\x1b[0m `
@@ -466,6 +504,14 @@ export default defineNuxtModule<ModuleOptions>({
                 addPlugin(resolver.resolve('./runtime/app/plugins/trace-propagation.client'))
             }
 
+            if (clientChannels.length > 0) {
+                addPlugin(resolver.resolve('./runtime/channels/app/plugins/channels.client'))
+                addImports([{
+                    name: 'useFroggerChannel',
+                    from: resolver.resolve('./runtime/channels/app/composables/useFroggerChannel')
+                }])
+            }
+
             if (metricsEnabled) {
                 addPlugin(resolver.resolve('./runtime/metrics/app/plugins/metrics.client'))
 
@@ -532,10 +578,34 @@ export default defineNuxtModule<ModuleOptions>({
             addServerPlugin(resolver.resolve('./runtime/server/plugins/trace-headers.server'))
             addServerPlugin(resolver.resolve('./runtime/server/plugins/lifecycle.server'))
 
-            addServerHandler({
-                route: '/api/_frogger/logs',
-                handler: resolver.resolve('./runtime/server/api/logger.post'),
-            })
+            if (ingest) {
+                addServerHandler({
+                    route: ingest.path,
+                    handler: resolver.resolve('./runtime/server/api/ingest.post'),
+                })
+            }
+
+            // Kept beside a configured ingest path for builds that still post here.
+            if (!ingest || ingest.path !== DEFAULT_LOGGING_ENDPOINT) {
+                addServerHandler({
+                    route: DEFAULT_LOGGING_ENDPOINT,
+                    handler: resolver.resolve('./runtime/server/api/logger.post'),
+                })
+            }
+
+            if (channelsEnabled) {
+                addServerImports([
+                    {
+                        name: 'froggerChannel',
+                        from: resolver.resolve('./runtime/channels/server/channel')
+                    },
+                    {
+                        name: 'addChannelTransport',
+                        from: resolver.resolve('./runtime/channels/server/channel')
+                    }
+                ])
+                addServerPlugin(resolver.resolve('./runtime/channels/server/plugins/channels.server'))
+            }
 
             // Metrics ingest route + queue lifecycle — registered ONLY when the
             // metrics subsystem is enabled (unlike the always-on log route).
@@ -562,8 +632,11 @@ export default defineNuxtModule<ModuleOptions>({
                     addServerPlugin(resolver.resolve('./runtime/metrics/server/plugins/runtime-metrics.server'))
                 }
                 if (metrics.public.endpoint !== false) {
+                    // An endpoint moved onto the ingest path is served there by the
+                    // combined route, so this one keeps the default for older builds.
+                    const onIngest = ingest && metrics.public.endpoint === ingest.path
                     addServerHandler({
-                        route: metrics.public.endpoint || DEFAULT_METRICS_ENDPOINT,
+                        route: onIngest ? DEFAULT_METRICS_ENDPOINT : metrics.public.endpoint || DEFAULT_METRICS_ENDPOINT,
                         handler: resolver.resolve('./runtime/metrics/server/api/metrics.post'),
                     })
                 }

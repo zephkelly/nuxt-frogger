@@ -6,7 +6,9 @@ import { SCRUB_HANDLED } from '../../shared/types/log'
 import type { LoggerObject } from '../../shared/types/log'
 import type { LoggerObjectBatch } from '../../shared/types/batch'
 
+import { takesChannel } from '../../shared/types/transports'
 import type { ResolvedServerTransport } from '../../shared/types/transports'
+import { runBeforeDrain } from '../../shared/utils/drain-registry'
 import type { ScrubberOptions } from '../../scrubber/options'
 import type { BatchOptions } from '../../shared/types/batch'
 
@@ -33,6 +35,10 @@ export class ServerLogQueueService {
     private batchTransporter?: BatchTransport;
     private directTransporters: IFroggerTransport[] = [];
     private downstreamTransporters: IFroggerTransport[] = [];
+    /** Raw instances by their index in `transports`, so a channel shares one. */
+    private configured = new Map<number, IFroggerTransport>();
+    /** Built here for a channel alone: no logs reach them, but shutdown must. */
+    private channelOnly: IFroggerTransport[] = [];
 
     private scrubber: LogScrubber | null = null;
     private initialised: boolean = false
@@ -127,56 +133,63 @@ export class ServerLogQueueService {
 
     /**
      * Construct a transport for every declarative server entry in
-     * `runtimeConfig.frogger.transports` — `file` entries become a
-     * `FileTransport`, everything else an `HttpTransport`. User array order is
-     * preserved; failures are isolated per-transport so one bad entry can't take
-     * down the whole queue.
+     * `runtimeConfig.frogger.transports` and return those that take logs, in
+     * the user's order. Failures are isolated per transport, so one bad entry
+     * cannot take down the whole queue.
      */
     private buildConfiguredTransports(config: FroggerServerRuntimeConfig): IFroggerTransport[] {
         const configured = config.transports ?? [];
 
+        this.configured.clear();
+        this.channelOnly = [];
+
         const transporters: IFroggerTransport[] = [];
-        for (const t of configured) {
+        configured.forEach((t, index) => {
             try {
-                // Every constructed transport is wrapped in its own severity
-                // gate, so `minLevel` works uniformly across built-in and
-                // user-authored destinations.
-                if (t.type === 'file') {
-                    transporters.push(withMinLevel(new FileTransport(t.options), t.minLevel));
-                    continue;
+                const instance = this.constructTransport(t);
+                this.configured.set(index, instance);
+
+                if (!takesChannel(t, 'log')) {
+                    this.channelOnly.push(instance);
+                    return;
                 }
 
-                if (t.type === 'stdout') {
-                    transporters.push(withMinLevel(new StdoutTransport({ name: t.name }), t.minLevel));
-                    continue;
-                }
-
-                if (t.type === 'memory') {
-                    transporters.push(withMinLevel(new MemoryTransport({ name: t.name }), t.minLevel));
-                    continue;
-                }
-
-                transporters.push(withMinLevel(new HttpTransport({
-                    baseUrl: t.baseUrl,
-                    endpoint: t.endpoint,
-                    apiKey: t.apiKey,
-                    apiKeyLocation: t.apiKeyLocation,
-                    headers: t.headers,
-                    vendor: t.vendor,
-                    shape: t.shape,
-                    timeout: t.timeout,
-                    retryOnFailure: t.retryOnFailure,
-                    maxRetries: t.maxRetries,
-                    retryDelay: t.retryDelay,
-                    maxBatchEvents: t.maxBatchEvents,
-                    maxBodyBytes: t.maxBodyBytes,
-                }), t.minLevel));
+                // Every log destination is wrapped in its own severity gate, so
+                // `minLevel` works for built-in and user-authored ones alike.
+                transporters.push(withMinLevel(instance, t.minLevel));
             }
             catch (err) {
                 froggerInternal.error('ServerLogQueueService: failed to construct configured transport', t.name, err);
             }
-        }
+        });
         return transporters;
+    }
+
+    private constructTransport(t: ResolvedServerTransport): IFroggerTransport {
+        if (t.type === 'file') return new FileTransport(t.options);
+        if (t.type === 'stdout') return new StdoutTransport({ name: t.name });
+        if (t.type === 'memory') return new MemoryTransport({ name: t.name });
+
+        return new HttpTransport({
+            baseUrl: t.baseUrl,
+            endpoint: t.endpoint,
+            apiKey: t.apiKey,
+            apiKeyLocation: t.apiKeyLocation,
+            headers: t.headers,
+            vendor: t.vendor,
+            shape: t.shape,
+            timeout: t.timeout,
+            retryOnFailure: t.retryOnFailure,
+            maxRetries: t.maxRetries,
+            retryDelay: t.retryDelay,
+            maxBatchEvents: t.maxBatchEvents,
+            maxBodyBytes: t.maxBodyBytes,
+        });
+    }
+
+    /** The instance built for `transports[index]`, without its log level gate. */
+    public getConfiguredTransport(index: number): IFroggerTransport | undefined {
+        return this.configured.get(index);
     }
 
     private ensureInitialised(): boolean {
@@ -366,12 +379,20 @@ export class ServerLogQueueService {
      * the one to call when the process is about to exit.
      */
     public async drain(): Promise<void> {
+        // Pipelines writing through these transports have to be empty first.
+        await runBeforeDrain();
+
         if (!this.initialised) {
             return;
         }
 
+        const closeChannelOnly = () => Promise.allSettled(
+            this.channelOnly.map(async t => t.forceFlush?.()),
+        );
+
         if (!this.batchTransporter) {
             await this.flush();
+            await closeChannelOnly();
             return;
         }
 
@@ -389,6 +410,7 @@ export class ServerLogQueueService {
             }));
 
         await Promise.allSettled(downstreamFlushes);
+        await closeChannelOnly();
     }
 
     public async destroy(): Promise<void> {
@@ -416,8 +438,12 @@ export class ServerLogQueueService {
             }
         }
 
+        destroyPromises.push(...this.channelOnly.map(async t => t.destroy?.()));
+
         await Promise.allSettled(destroyPromises);
 
+        this.configured.clear();
+        this.channelOnly = [];
         this.batchTransporter = undefined;
         this.directTransporters = [];
         this.initialised = false;

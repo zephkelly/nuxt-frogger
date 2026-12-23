@@ -18,6 +18,9 @@ import { parseAppInfoConfig } from '../../app-info/parse';
 import { hasPrimaryLogSink } from '../../shared/utils/primary-sink';
 import { froggerInternal } from '../../shared/utils/internal-log';
 import { splitLoggerBatch } from '../../shared/utils/split-batch';
+import { takesChannel } from '../../shared/types/transports';
+import { PreEncoder } from '../../shared/queue/pre-encoder';
+import { BEACON_MAX_BYTES, encodedBody, encodesPost, sendOnExit, type IngestBody } from '../../shared/utils/ingest-send';
 import { recordDelivered, recordDropped, recordEnqueued } from '../../shared/utils/health';
 import { backoffDelay, retryAfterMs } from '../../shared/utils/backoff';
 
@@ -48,6 +51,11 @@ export class LogQueueService {
      */
     private readonly clientTransports: ResolvedHttpTransport[];
 
+    /** The combined ingest route, when the app has one. */
+    private readonly ingest: { path: string, encode: boolean } | undefined;
+    /** Present only while posts to the primary are encoded. */
+    private preEncoder: PreEncoder<LoggerObject> | null = null;
+
     private maxBatchSize: number | undefined;
     private maxBatchAge: number | undefined;
     private maxQueueSize: number | undefined;
@@ -62,13 +70,6 @@ export class LogQueueService {
         nextRetryAt: 0,
         backoffMultiplier: 1
     };
-    /**
-     * Per-chunk cap for the page-exit path. The ~64 KiB `sendBeacon` quota is
-     * CUMULATIVE across every in-flight beacon on the page - not per call - so
-     * chunks stay well under it and each one is measured before it is sent.
-     */
-    private static readonly BEACON_MAX_BYTES = 16 * 1024;
-
     /** Guards against double-sending when both exit events fire. */
     private exitFlushed: boolean = false;
 
@@ -97,7 +98,8 @@ export class LogQueueService {
         this.endpoint = config.endpoint;
         this.baseUrl = config.baseUrl || '';
 
-        this.clientTransports = config.transports ?? [];
+        this.clientTransports = (config.transports ?? []).filter(t => takesChannel(t, 'log'));
+        this.ingest = config.ingest;
 
         this.batchingEnabled = config.batch !== false;
 
@@ -109,6 +111,18 @@ export class LogQueueService {
         // size meant the queue could never hold more than one batch, so a
         // single failed flush discarded everything queued behind it.
         this.maxQueueSize = config.batch ? config.batch.maxQueueSize : undefined;
+
+        if (encodesPost(this.ingest, this.endpoint)) {
+            this.preEncoder = new PreEncoder(
+                () => this.queue,
+                // Copies, so the scrub at send time still sees each row unscrubbed.
+                (logs) => {
+                    const copies = logs.map(log => ({ ...log }));
+                    this.scrubber?.scrubBatch(copies);
+                    return this.buildBatch(copies);
+                },
+            );
+        }
     }
 
     setAppInfo(name: string, version: string): void {
@@ -126,6 +140,32 @@ export class LogQueueService {
         this.enforceQueueCeiling();
 
         this.scheduleSend();
+        this.preEncoder?.refresh();
+    }
+
+    private buildBatch(logs: LoggerObject[]): LoggerObjectBatch {
+        return {
+            logs,
+            app: this.appInfo,
+            resource: this.resource,
+            meta: {
+                schema: LOG_BATCH_SCHEMA,
+                time: Date.now(),
+                processChain: this.appInfo?.name ? [this.appInfo.name] : [],
+            }
+        };
+    }
+
+    private async postToPrimary(batch: LoggerObjectBatch): Promise<void> {
+        const request: IngestBody = encodesPost(this.ingest, this.endpoint)
+            ? await encodedBody(batch)
+            : { body: batch };
+
+        await $fetch(this.endpoint as string, {
+            baseURL: this.baseUrl || undefined,
+            method: 'POST',
+            ...request,
+        });
     }
 
     /**
@@ -276,6 +316,7 @@ export class LogQueueService {
             serverModuleEnabled: this.serverModuleEnabled,
             endpoint: this.endpoint,
             baseUrl: this.baseUrl,
+            ingestPath: this.ingest?.path,
         });
     }
 
@@ -314,16 +355,7 @@ export class LogQueueService {
                 this.scrubber.scrubBatch(logs);
             }
 
-            const batch: LoggerObjectBatch = {
-                logs,
-                app: this.appInfo,
-                resource: this.resource,
-                meta: {
-                    schema: LOG_BATCH_SCHEMA,
-                    time: Date.now(),
-                    processChain: this.appInfo?.name ? [this.appInfo.name] : [],
-                }
-            };
+            const batch = this.buildBatch(logs);
 
             // Fan out to secondary sinks independently — their failures never
             // touch the primary queue or its retry state.
@@ -336,11 +368,7 @@ export class LogQueueService {
                 return;
             }
 
-            await $fetch(this.endpoint as string, {
-                baseURL: this.baseUrl || undefined,
-                method: 'POST',
-                body: batch,
-            });
+            await this.postToPrimary(batch);
 
             recordDelivered(logs.length);
             this.resetRetryState();
@@ -471,16 +499,7 @@ export class LogQueueService {
             this.scrubber.scrubLoggerObject(log);
         }
 
-        const batch: LoggerObjectBatch = {
-            logs: [log],
-            app: this.appInfo,
-            resource: this.resource,
-            meta: {
-                schema: LOG_BATCH_SCHEMA,
-                time: Date.now(),
-                processChain: this.appInfo?.name ? [this.appInfo.name] : [],
-            }
-        };
+        const batch = this.buildBatch([log]);
 
         // Fan out to secondary sinks independently of the primary.
         for (const transport of this.clientTransports) {
@@ -497,11 +516,7 @@ export class LogQueueService {
         }
 
         try {
-            await $fetch(this.endpoint as string, {
-                baseURL: this.baseUrl || undefined,
-                method: 'POST',
-                body: batch,
-            });
+            await this.postToPrimary(batch);
 
             this.resetRetryState();
         }
@@ -552,62 +567,46 @@ export class LogQueueService {
         const logs = [...this.queue];
         this.queue = [];
 
+        // Matched by reference, which the scrub below leaves alone.
+        const ready = primaryEligible ? this.preEncoder?.take(logs) : undefined;
+
         if (this.scrubber) {
             this.scrubber.scrubBatch(logs);
         }
-
-        const batch: LoggerObjectBatch = {
-            logs,
-            app: this.appInfo,
-            resource: this.resource,
-            meta: {
-                schema: LOG_BATCH_SCHEMA,
-                time: Date.now(),
-                processChain: this.appInfo?.name ? [this.appInfo.name] : [],
-            },
-        };
 
         // ofetch joins baseURL/endpoint properly, but this path builds its URL
         // by hand: strip a trailing slash so a default baseUrl of `/` yields
         // `/api/...`, never the protocol-relative `//api/...`.
         const primaryUrl = this.baseUrl.replace(/\/$/, '') + (this.endpoint || '');
 
-        const chunks = splitLoggerBatch(batch, { maxBytes: LogQueueService.BEACON_MAX_BYTES });
+        if (primaryEligible) {
+            if (ready?.body) sendOnExit(primaryUrl, ready.body, { encoded: true });
 
-        for (const chunk of chunks) {
-            const body = JSON.stringify(chunk);
-
-            if (primaryEligible) {
-                this.exitSend(primaryUrl, body);
+            for (const body of this.exitBodies(ready?.body ? ready.rest : logs)) {
+                sendOnExit(primaryUrl, body);
             }
+        }
+
+        if (this.clientTransports.length === 0) return;
+
+        for (const body of this.exitBodies(logs)) {
             for (const transport of this.clientTransports) {
                 this.exitSendToClientTransport(transport, body);
             }
         }
     }
 
+    /** Plain JSON bodies, each under the beacon quota. */
+    private exitBodies(logs: LoggerObject[]): string[] {
+        if (logs.length === 0) return [];
+
+        return splitLoggerBatch(this.buildBatch(logs), { maxBytes: BEACON_MAX_BYTES })
+            .map(chunk => JSON.stringify(chunk));
+    }
+
     /** Re-arm the exit path (an exit that turned out to be a bfcache restore). */
     resumeAfterExit(): void {
         this.exitFlushed = false;
-    }
-
-    /** `sendBeacon` with a `fetch(keepalive)` fallback for refused/oversize sends. */
-    private exitSend(url: string, body: string, headers?: Record<string, string>): void {
-        // A beacon cannot carry headers, so a destination that needs them goes
-        // straight to keepalive fetch.
-        if (!headers && this.tryBeacon(url, body)) return;
-
-        try {
-            void fetch(url, {
-                method: 'POST',
-                keepalive: true,
-                headers: { 'content-type': 'application/json', ...headers },
-                body,
-            });
-        }
-        catch {
-            // Nothing further to try; the page is going away.
-        }
     }
 
     /**
@@ -628,25 +627,6 @@ export class LogQueueService {
             ? { ...transport.headers, 'x-api-key': transport.apiKey }
             : undefined;
 
-        this.exitSend(url, body, headers);
-    }
-
-    private tryBeacon(url: string, body: string): boolean {
-        if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') {
-            return false;
-        }
-
-        // Measure before calling: the quota is shared page-wide with every
-        // other beacon, so an oversize body is refused and must fall through.
-        if (new Blob([body]).size > LogQueueService.BEACON_MAX_BYTES) {
-            return false;
-        }
-
-        try {
-            return navigator.sendBeacon(url, body);
-        }
-        catch {
-            return false;
-        }
+        sendOnExit(url, body, { headers });
     }
 }

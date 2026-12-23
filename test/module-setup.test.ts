@@ -307,3 +307,60 @@ describe('module setup: build-time guards', () => {
         warn.mockRestore()
     })
 })
+
+describe('module setup: channels and ingest', () => {
+    const serverImports = () => kit.addServerImports.mock.calls
+        .flatMap(call => call[0] as { name: string }[])
+        .map(entry => entry.name)
+    const imports = () => registered(kit.addImports)
+
+    it('adds nothing for a config with neither', async () => {
+        await setup()
+
+        expect(registered(kit.addServerHandler)).toEqual(['/api/_frogger/logs'])
+        expect(registered(kit.addServerPlugin)).not.toContain('./runtime/channels/server/plugins/channels.server')
+        expect(registered(kit.addPlugin)).not.toContain('./runtime/channels/app/plugins/channels.client')
+        expect(serverImports()).not.toContain('froggerChannel')
+        expect(runtimeConfig().public.frogger).not.toHaveProperty('ingest')
+    })
+
+    it('registers the combined route beside the old ones', async () => {
+        await setup({ ingest: { path: '/api/q', encode: true }, metrics: true })
+
+        expect(registered(kit.addServerHandler)).toEqual(
+            expect.arrayContaining(['/api/q', '/api/_frogger/logs', '/api/_frogger/metrics']),
+        )
+        expect(runtimeConfig().public.frogger).toMatchObject({
+            endpoint: '/api/q',
+            ingest: { path: '/api/q', encode: true, shared: true },
+        })
+    })
+
+    it('encodes in dev only when asked to always', async () => {
+        await setup({ ingest: { encode: true } }, { dev: true })
+        expect(runtimeConfig().public.frogger.ingest).toMatchObject({ encode: false })
+
+        await setup({ ingest: { encode: 'always' } }, { dev: true })
+        expect(runtimeConfig().public.frogger.ingest).toMatchObject({ encode: true })
+    })
+
+    it('registers server channels, and nothing for the browser when none takes its events', async () => {
+        await setup({ channels: { audit: { delivery: 'sync' } } })
+
+        expect(serverImports()).toEqual(expect.arrayContaining(['froggerChannel', 'addChannelTransport']))
+        expect(registered(kit.addServerPlugin)).toContain('./runtime/channels/server/plugins/channels.server')
+        expect(registered(kit.addPlugin)).not.toContain('./runtime/channels/app/plugins/channels.client')
+        expect(imports()).not.toContain('useFroggerChannel')
+        expect(runtimeConfig().public.frogger).not.toHaveProperty('channels')
+        expect(registered(kit.addServerHandler)).toEqual(['/api/_frogger/logs'])
+    })
+
+    it('gives a client channel its composable, plugin and route, and tells the browser its name only', async () => {
+        await setup({ channels: { audit: {}, activity: { client: true } } })
+
+        expect(imports()).toContain('useFroggerChannel')
+        expect(registered(kit.addPlugin)).toContain('./runtime/channels/app/plugins/channels.client')
+        expect(registered(kit.addServerHandler)).toContain('/api/_frogger/ingest')
+        expect(runtimeConfig().public.frogger.channels).toEqual(['activity'])
+    })
+})

@@ -26,7 +26,7 @@ export class FileTransport extends BaseTransport<Required<FileTransportOptions>>
     public readonly transportId: string
 
     protected options: Required<FileTransportOptions>
-    private sink: FileSink<LoggerObject>
+    private sink: FileSink<object>
 
     /**
      * @param options File-logging options. The server queue passes a fully
@@ -39,7 +39,7 @@ export class FileTransport extends BaseTransport<Required<FileTransportOptions>>
         this.transportId = `frogger-file-${uuidv7()}`
 
         this.options = defu(options, DEFAULT_FILE) as Required<FileTransportOptions>
-        this.sink = new FileSink<LoggerObject>(this.options, 'FileTransport')
+        this.sink = new FileSink<object>(this.options, 'FileTransport')
     }
 
     async log(logObj: LoggerObject): Promise<void> {
@@ -52,6 +52,11 @@ export class FileTransport extends BaseTransport<Required<FileTransportOptions>>
      */
     override async logBatch(logs: LoggerObject[]): Promise<void> {
         await this.sink.addBatch(logs)
+    }
+
+    /** Rows of any shape, such as a channel's events, into the same file. */
+    async writeRows(rows: object[]): Promise<void> {
+        await this.sink.addBatch(rows)
     }
 
     override async flush(): Promise<void> {

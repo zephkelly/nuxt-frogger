@@ -16,7 +16,7 @@ import { uuidv7 } from '../../../shared/utils/uuid'
 import { froggerInternal } from '../../../shared/utils/internal-log'
 import { setSpanMetricSink } from '../../../shared/utils/span-metric-sink'
 import { setIdentitySink } from '../../../shared/utils/identity-sink'
-import { traceFromLogger } from '../../shared/api/trace-of'
+import { traceFromLogger } from '../../../shared/utils/trace-of'
 import { froggerMetrics } from '../utils/metrics'
 import type { IFroggerLogger } from '../../../logger/types'
 

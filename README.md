@@ -51,6 +51,66 @@ Metrics are stored raw and aggregated on read, carry an optional trace exemplar
 linking each measurement to the page's trace, and never touch the logging
 pipeline. See the [Metrics guide](https://zephkelly.github.io/nuxt-frogger/guides/metrics) for the config reference and cardinality model.
 
+## Event channels (opt-in)
+
+Named, typed streams of app events (an audit trail, product analytics) that run
+beside logging and never mix into it:
+
+```ts
+// nuxt.config.ts
+export default defineNuxtConfig({
+    modules: ['nuxt-frogger'],
+    frogger: {
+        channels: {
+            audit: { delivery: 'sync' },     // emit awaits your transports
+            activity: { client: true },      // browsers may emit; batched
+        },
+    },
+});
+```
+
+```ts
+// server
+await froggerChannel('audit').emit('invoice.void', { invoiceId });
+
+// server plugin: where the rows go
+addChannelTransport('audit', { name: 'db', deliver: rows => insert(rows) }, { required: true });
+
+// client
+useFroggerChannel('activity').emit('screen.opened', { screen: 'home' });
+```
+
+A `required` transport on a `sync` channel rejects `emit` when it fails, and
+runs in your async context, so it can join an open database transaction.
+Declarative `transports` receive a channel's rows only when they list it in
+`channels`. Browser events pass the `frogger:ingest` Nitro hook before any
+transport: require a session and stamp the user there (a `user` sent by a
+browser is dropped).
+
+```ts
+declare module 'nuxt-frogger' {
+    interface FroggerChannels {
+        audit: { 'invoice.void': { invoiceId: string } };
+    }
+}
+```
+
+## One ingest route and an encoded body (opt-in)
+
+```ts
+frogger: {
+    ingest: { path: '/api/q', encode: true },  // logs, metrics and events
+}
+```
+
+`encode` deflates browser posts in production (`'always'` includes dev). It is
+obfuscation, not encryption: the decoder ships in your bundle. The same codec is
+exported for your own routes:
+
+```ts
+import { encodeBody, decodeBody, hashName } from 'nuxt-frogger/codec';
+```
+
 ## Installation
 
 ### Automatic Installation

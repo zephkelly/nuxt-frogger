@@ -29,6 +29,10 @@
     "./playwright": {
       "types": "./dist/playwright/index.d.ts",
       "import": "./dist/playwright/index.js"
+    },
+    "./codec": {
+      "types": "./dist/codec/index.d.ts",
+      "import": "./dist/codec/index.js"
     }
   },
   "main": "./dist/module.mjs",
@@ -45,6 +49,9 @@
       ],
       "playwright": [
         "./dist/playwright/index.d.ts"
+      ],
+      "codec": [
+        "./dist/codec/index.d.ts"
       ]
     }
   },

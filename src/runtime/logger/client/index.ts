@@ -18,6 +18,7 @@ import type { LoggerObjectBatch } from '../../shared/types/batch';
 import { LOG_BATCH_SCHEMA } from '../../shared/types/batch';
 import { parseAppInfoConfig } from '../../app-info/parse';
 import { uuidv7 } from '../../shared/utils/uuid';
+import { encodedBody, encodesPost, type IngestBody } from '../../shared/utils/ingest-send';
 
 import { hasPrimaryLogSink } from '../../shared/utils/primary-sink';
 import { normalizeContextErrors } from '../../shared/utils/normalize-errors';
@@ -181,10 +182,13 @@ export class ClientFrogger extends BaseFroggerLogger implements IFroggerLogger {
         // Same gate as the batch queue's primary send: a relay app (baseUrl
         // set) MUST send here too, or the unbatched/fallback path silently
         // drops logs the queue path would have delivered.
+        const ingest = useFroggerConfig().ingest;
+
         if (!hasPrimaryLogSink({
             serverModuleEnabled: this.serverModuleEnabled,
             endpoint: this.options.endpoint,
             baseUrl: this.options.baseUrl,
+            ingestPath: ingest?.path,
         })) return;
 
         const batch: LoggerObjectBatch = {
@@ -199,12 +203,17 @@ export class ClientFrogger extends BaseFroggerLogger implements IFroggerLogger {
 
         // `hasPrimaryLogSink` above already returned for `endpoint: false`, so
         // this is a string by the time we get here.
+        const request: IngestBody = encodesPost(ingest, this.options.endpoint)
+            ? await encodedBody(batch)
+            : { body: batch };
+
         return $fetch(this.options.endpoint as string, {
             baseURL: this.options.baseUrl || undefined,
             method: 'POST',
-            body: batch,
+            body: request.body,
             headers: {
-                ...this.getHeaders()
+                ...this.getHeaders(),
+                ...request.headers
             }
         });
     }

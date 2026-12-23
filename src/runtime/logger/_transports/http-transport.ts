@@ -2,11 +2,13 @@ import { useFroggerConfig, useFroggerServerConfig } from '../../shared/utils/use
 import { parseAppInfoConfig } from "../../app-info/parse";
 
 import { generateW3CTraceHeaders } from "../../shared/utils/trace-headers";
-import { splitLoggerBatch } from "../../shared/utils/split-batch";
+import { chunkByCaps, splitLoggerBatch } from "../../shared/utils/split-batch";
 import { toOtlpLogs } from "./otlp-shape";
 
 import type { IFroggerTransport } from "./types";
 import type { LoggerObject } from "../../shared/types/log";
+import type { EventObject, EventObjectBatch } from "../../shared/types/channels";
+import { EVENT_BATCH_SCHEMA } from "../../shared/types/channels";
 import type { LoggerObjectBatch } from "../../shared/types/batch";
 import { LOG_BATCH_SCHEMA } from "../../shared/types/batch";
 import type { FroggerResource } from "../../shared/types/resource";
@@ -86,6 +88,14 @@ export const defaultHttpTransportOptions: HttpTransportOptions = {
     appInfo: {}
 };
 
+
+/** One POST: its body, and what the headers, counters and log lines say of it. */
+interface Outgoing {
+    count: number;
+    noun: 'logs' | 'events';
+    trace?: LoggerObject['trace'];
+    body: LoggerObjectBatch | EventObjectBatch | ReturnType<typeof toOtlpLogs>;
+}
 
 /**
  * Transport that posts logs directly to an endpoint
@@ -179,6 +189,34 @@ export class HttpTransport implements IFroggerTransport {
         }));
     }
 
+    /** A channel's events as `{ events, app, resource, meta }`, under the same caps and retries. */
+    async eventBatch(events: EventObject[]): Promise<void> {
+        const chunks = chunkByCaps(events, {
+            maxEvents: this.options.maxBatchEvents || undefined,
+            maxBytes: this.options.maxBodyBytes || undefined,
+        });
+
+        for (const chunk of chunks) {
+            await this.send({
+                count: chunk.length,
+                noun: 'events',
+                trace: chunk[0]?.trace,
+                body: {
+                    events: chunk,
+                    app: this.options.appInfo,
+                    resource: this.resource,
+                    meta: {
+                        schema: EVENT_BATCH_SCHEMA,
+                        processed: true,
+                        processChain: [this.transportId],
+                        source: this.options.appInfo.name,
+                        time: Date.now()
+                    }
+                }
+            });
+        }
+    }
+
     private async sendBatch(batch: LoggerObjectBatch): Promise<void> {
         const chunks = (this.options.maxBatchEvents || this.options.maxBodyBytes)
             ? splitLoggerBatch(batch, {
@@ -188,41 +226,52 @@ export class HttpTransport implements IFroggerTransport {
             : [batch];
 
         for (const chunk of chunks) {
-            await this.sendChunk(chunk);
+            await this.send({
+                count: chunk.logs.length,
+                noun: 'logs',
+                trace: chunk.logs[0]?.trace,
+                // The ONE place the shape is applied: retry, backoff, chunking
+                // and drop classification are shape-agnostic and stay that way.
+                body: this.options.shape === 'otlp-logs' ? toOtlpLogs(chunk) : chunk,
+            });
         }
     }
 
-    private async sendChunk(batch: LoggerObjectBatch): Promise<void> {
+    private async send(outgoing: Outgoing): Promise<void> {
         const batchId = `batch-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
 
         try {
-            await this.performHttpRequest(batch);
-            recordDelivered(batch.logs.length);
+            await this.performHttpRequest(outgoing);
+            recordDelivered(outgoing.count);
             this.retries.delete(batchId);
         }
         catch (error) {
             // A non-429 4xx is a deterministic client error (bad key/schema) —
             // retrying can't help, so drop immediately (logged once).
             if (this.isDropError(error)) {
-                froggerInternal.warn(
-                    `HttpTransport: destination rejected the batch (${this.statusOf(error)}). Dropping ${batch.logs.length} logs.`
-                );
-                recordDropped('rejected4xx', batch.logs.length, `${this.options.endpoint} rejected the batch (${this.statusOf(error)})`);
-                this.retries.delete(batchId);
+                this.drop(batchId, outgoing, error);
                 return;
             }
 
             if (this.options.retryOnFailure) {
-                await this.handleSendFailure(batchId, batch, error);
+                await this.handleSendFailure(batchId, outgoing, error);
             }
             else {
                 froggerInternal.error(
-                    `HttpTransport: failed to send logs (retries disabled). Dropping ${batch.logs.length} logs.`,
+                    `HttpTransport: failed to send ${outgoing.noun} (retries disabled). Dropping ${outgoing.count} ${outgoing.noun}.`,
                     error
                 );
-                recordDropped('retriesExhausted', batch.logs.length, 'retries disabled on this transport');
+                recordDropped('retriesExhausted', outgoing.count, 'retries disabled on this transport');
             }
         }
+    }
+
+    private drop(batchId: string, outgoing: Outgoing, error: unknown): void {
+        froggerInternal.warn(
+            `HttpTransport: destination rejected the batch (${this.statusOf(error)}). Dropping ${outgoing.count} ${outgoing.noun}.`
+        );
+        recordDropped('rejected4xx', outgoing.count, `${this.options.endpoint} rejected the batch (${this.statusOf(error)})`);
+        this.retries.delete(batchId);
     }
 
     private statusOf(error: unknown): number | undefined {
@@ -237,10 +286,7 @@ export class HttpTransport implements IFroggerTransport {
     }
 
 
-    private createRequestHeaders(batch: LoggerObjectBatch): Record<string, string> {
-        const firstLog = batch.logs[0];
-        const traceContext = firstLog?.trace;
-
+    private createRequestHeaders(traceContext?: LoggerObject['trace']): Record<string, string> {
         const w3cHeaders = generateW3CTraceHeaders({
             traceId: traceContext?.traceId,
             parentSpanId: traceContext?.spanId,
@@ -277,12 +323,12 @@ export class HttpTransport implements IFroggerTransport {
      * not `H3Error`) so the caller's retry/drop machinery actually runs — the
      * old body swallowed every error, which silently dropped failed sends.
      */
-    private async performHttpRequest(batch: LoggerObjectBatch): Promise<void> {
+    private async performHttpRequest(outgoing: Outgoing): Promise<void> {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), this.options.timeout);
 
         try {
-            const headers = this.createRequestHeaders(batch);
+            const headers = this.createRequestHeaders(outgoing.trace);
 
             await $fetch(this.options.endpoint, {
                 baseURL: this.options.baseUrl || undefined,
@@ -291,10 +337,7 @@ export class HttpTransport implements IFroggerTransport {
                 query: this.options.apiKeyLocation === 'query' && this.options.apiKey
                     ? { key: this.options.apiKey }
                     : undefined,
-                // The ONE place the shape is applied: everything above this
-                // line - retry, backoff, chunking, drop classification - is
-                // shape-agnostic and stays that way.
-                body: this.options.shape === 'otlp-logs' ? toOtlpLogs(batch) : batch,
+                body: outgoing.body,
                 signal: controller.signal
             });
         }
@@ -303,12 +346,12 @@ export class HttpTransport implements IFroggerTransport {
         }
     }
 
-    private async handleSendFailure(batchId: string, batch: LoggerObjectBatch, error?: unknown): Promise<void> {
+    private async handleSendFailure(batchId: string, outgoing: Outgoing, error?: unknown): Promise<void> {
         const retryCount = this.retries.get(batchId) || 0;
 
         if (retryCount >= this.options.maxRetries) {
-            froggerInternal.error(`HttpTransport: maximum retry attempts (${this.options.maxRetries}) reached for batch ${batchId}. Dropping ${batch.logs.length} logs.`);
-            recordDropped('retriesExhausted', batch.logs.length, `${this.options.endpoint} failed after ${this.options.maxRetries} retries`);
+            froggerInternal.error(`HttpTransport: maximum retry attempts (${this.options.maxRetries}) reached for batch ${batchId}. Dropping ${outgoing.count} ${outgoing.noun}.`);
+            recordDropped('retriesExhausted', outgoing.count, `${this.options.endpoint} failed after ${this.options.maxRetries} retries`);
             this.retries.delete(batchId);
             return;
         }
@@ -323,20 +366,16 @@ export class HttpTransport implements IFroggerTransport {
         await new Promise(resolve => setTimeout(resolve, delay));
 
         try {
-            await this.performHttpRequest(batch);
+            await this.performHttpRequest(outgoing);
             this.retries.delete(batchId);
         }
         catch (error) {
             // A 4xx surfacing mid-retry is still a deterministic client error.
             if (this.isDropError(error)) {
-                froggerInternal.warn(
-                    `HttpTransport: destination rejected the batch (${this.statusOf(error)}). Dropping ${batch.logs.length} logs.`
-                );
-                recordDropped('rejected4xx', batch.logs.length, `${this.options.endpoint} rejected the batch (${this.statusOf(error)})`);
-                this.retries.delete(batchId);
+                this.drop(batchId, outgoing, error);
                 return;
             }
-            await this.handleSendFailure(batchId, batch, error);
+            await this.handleSendFailure(batchId, outgoing, error);
         }
     }
 

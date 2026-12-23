@@ -28,6 +28,7 @@ describe('frogger health counters', () => {
                 rejected4xx: 0,
                 retriesExhausted: 0,
                 pipelineError: 0,
+                transportError: 0,
             },
             lastError: undefined,
             lastErrorAt: undefined,

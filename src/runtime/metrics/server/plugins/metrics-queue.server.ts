@@ -1,6 +1,8 @@
 import { ServerMetricsQueueService } from '../services/server-metrics-queue'
 import { setSpanMetricSink } from '../../../shared/utils/span-metric-sink'
 import { froggerMetrics } from '../utils/metrics'
+import { ingestMetricBatch } from '../utils/metric-ingest'
+import { registerIngestHandler } from '../../../server/utils/ingest-registry'
 
 //@ts-ignore
 import { defineNitroPlugin } from '#imports'
@@ -14,6 +16,8 @@ import { defineNitroPlugin } from '#imports'
 //@ts-ignore
 export default defineNitroPlugin((nitroApp) => {
     const queue = ServerMetricsQueueService.getInstance()
+
+    registerIngestHandler('metrics', ingestMetricBatch)
 
     // Turn every existing span call site into latency data. Registered here,
     // not imported by the logger, so the two trees stay independent.

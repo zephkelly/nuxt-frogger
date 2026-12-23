@@ -39,6 +39,7 @@ export default defineConfig({
                     { text: 'Rate Limiting', link: '/guides/rate-limiting' },
                     { text: 'Error Capture', link: '/guides/error-capture' },
                     { text: 'Metrics', link: '/guides/metrics' },
+                    { text: 'Event Channels', link: '/guides/channels' },
                     { text: 'Transports', link: '/guides/transports' },
                     { text: 'Testing', link: '/guides/testing' },
                 ]

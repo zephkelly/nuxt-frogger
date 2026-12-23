@@ -5,6 +5,8 @@ export interface PrimarySinkInputs {
     /** `false` means the client POST was deliberately disabled. */
     endpoint: string | false | undefined | null
     baseUrl?: string | null
+    /** A configured ingest path, which is as much a self-route as the default. */
+    ingestPath?: string
 }
 
 /**
@@ -22,5 +24,6 @@ export interface PrimarySinkInputs {
 export function hasPrimaryLogSink(inputs: PrimarySinkInputs): boolean {
     if (inputs.endpoint === false || !inputs.endpoint) return false
     if (inputs.serverModuleEnabled) return true
-    return inputs.endpoint !== DEFAULT_LOGGING_ENDPOINT || !!inputs.baseUrl
+    const selfRoute = inputs.endpoint === DEFAULT_LOGGING_ENDPOINT || inputs.endpoint === inputs.ingestPath
+    return !selfRoute || !!inputs.baseUrl
 }

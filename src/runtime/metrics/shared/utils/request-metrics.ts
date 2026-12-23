@@ -1,5 +1,3 @@
-import type { H3Event } from 'h3'
-
 /**
  * OTel's standard HTTP server duration buckets, in seconds. Adopted verbatim so
  * nothing downstream needs a translation table.
@@ -11,21 +9,9 @@ export const HTTP_DURATION_BUCKETS = [
 /** Frogger's own routes. Instrumenting them is a feedback loop. */
 const SELF_ROUTE_PREFIX = '/api/_frogger/'
 
-export function isSelfRequest(path: string | undefined): boolean {
-    return Boolean(path && path.startsWith(SELF_ROUTE_PREFIX))
+export function isSelfRequest(path: string | undefined, ingestPath?: string): boolean {
+    if (!path) return false
+    return path.startsWith(SELF_ROUTE_PREFIX) || path.split('?')[0] === ingestPath
 }
 
-/**
- * The MATCHED ROUTE PATTERN for a request (`/orders/[id]`), or `undefined`.
- *
- * Never the raw path. `/orders/1`, `/orders/2`, ... are one series with a
- * pattern and one series EACH without it, and a metrics backend does not
- * recover from that. When no pattern is available the caller drops the
- * measurement; a partial signal beats an unbounded one.
- */
-export function routePatternOf(event: H3Event): string | undefined {
-    const matched = (event.context as { matchedRoute?: { path?: string } } | undefined)?.matchedRoute?.path
-    if (typeof matched === 'string' && matched.length > 0) return matched
-
-    return undefined
-}
+export { routePatternOf } from '../../../shared/utils/route-pattern'

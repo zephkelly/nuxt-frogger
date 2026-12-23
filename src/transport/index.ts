@@ -61,5 +61,14 @@ export { FileTransport } from '../runtime/logger/_transports/file-transport'
 
 export { addGlobalTransport, createHttpTransport } from '../runtime/server/utils/transport'
 
+// Event channels: a destination for one channel's rows.
+export { addChannelTransport } from '../runtime/channels/server/service'
+export type {
+    IFroggerChannelTransport,
+    ChannelTransportOptions,
+    EventObject,
+    EventObjectBatch,
+} from '../runtime/shared/types/channels'
+
 export { getFroggerHealth } from '../runtime/shared/utils/health'
 export type { FroggerHealth, FroggerDropCounts } from '../runtime/shared/utils/health'

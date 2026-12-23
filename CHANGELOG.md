@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.1.33
+
+[compare changes](https://github.com/zephkelly/nuxt-frogger/compare/v0.1.32...v0.1.33)
+
+### 🚀 Enhancements
+
+- Per-channel batch timing and flush, batches delivered outside any request ([68d7225](https://github.com/zephkelly/nuxt-frogger/commit/68d7225))
+
+### ❤️ Contributors
+
+- Zephkelly <masterevank@gmail.com>
+
 ## v0.1.32
 
 [compare changes](https://github.com/zephkelly/nuxt-frogger/compare/v0.1.31...v0.1.32)

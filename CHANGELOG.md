@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.1.31
+
+[compare changes](https://github.com/zephkelly/nuxt-frogger/compare/v0.1.30...v0.1.31)
+
+### 🚀 Enhancements
+
+- Event channels and new codec export ([3136993](https://github.com/zephkelly/nuxt-frogger/commit/3136993))
+
+### ❤️ Contributors
+
+- Zephkelly <masterevank@gmail.com>
+
 ## v0.1.30
 
 [compare changes](https://github.com/zephkelly/nuxt-frogger/compare/v0.1.29...v0.1.30)

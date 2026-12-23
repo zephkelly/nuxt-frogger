@@ -224,7 +224,9 @@ A config with neither `channels` nor `ingest` registers and behaves as before.
 `log` and `metric` are reserved, and a bad entry **throws** at build (a channel carries records an app
 relies on, so skipping one would lose them silently). Server API: `froggerChannel(name).emit/ingest`
 and `addChannelTransport(name, transport, { required })`. Client: `useFroggerChannel(name).emit`,
-registered only when a channel is `client: true`.
+registered only when a channel is `client: true`. `setFroggerEventSender({ scope, send, exitHeaders })`
+replaces the queue's `$fetch`; the queue keeps one buffer per scope, and exit headers turn the beacon
+into a keepalive fetch ([app/queue.ts](src/runtime/channels/app/queue.ts)).
 
 - [server/service.ts](src/runtime/channels/server/service.ts) owns delivery. `sync`: `required`
   transports are awaited one at a time first and a rejection propagates with no other destination
@@ -302,7 +304,7 @@ queue. The older client log and metric queues do not use it yet.
   metrics section above. Same names on the server.
 - `useFroggerWebSocket()` — fluent dev-only live-log subscriber (`.channel().levels().types().sources().tags().onMessage().connect()`). Only registered when `websocket` **and** `serverModule` are enabled.
 
-**Channels (opt-in, see above):** `useFroggerChannel` (client); `froggerChannel`,
+**Channels (opt-in, see above):** `useFroggerChannel`, `setFroggerEventSender` (client); `froggerChannel`,
 `addChannelTransport` (server, also from `nuxt-frogger/transport`); the `FroggerChannels` interface
 augmented on `nuxt-frogger`; `getCapturedEvents({ store, channel, name })` and
 `clearCapturedEvents` in `nuxt-frogger/testing`.

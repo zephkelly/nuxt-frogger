@@ -69,6 +69,8 @@ export type {
     IngestOptions,
     IngestReceipt,
     FroggerIngestContext,
+    FroggerEventRequest,
+    FroggerEventSender,
 } from './runtime/shared/types/channels'
 export type { IngestConfig } from './runtime/shared/types/module-options'
 export type { FroggerHealth, FroggerDropCounts } from './runtime/shared/utils/health'
@@ -506,10 +508,10 @@ export default defineNuxtModule<ModuleOptions>({
 
             if (clientChannels.length > 0) {
                 addPlugin(resolver.resolve('./runtime/channels/app/plugins/channels.client'))
-                addImports([{
-                    name: 'useFroggerChannel',
+                addImports(['useFroggerChannel', 'setFroggerEventSender'].map(name => ({
+                    name,
                     from: resolver.resolve('./runtime/channels/app/composables/useFroggerChannel')
-                }])
+                })))
             }
 
             if (metricsEnabled) {

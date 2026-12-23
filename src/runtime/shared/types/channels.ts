@@ -75,6 +75,26 @@ export interface EventObject<TData = unknown> {
     route?: string
 }
 
+/** One batch of browser events, ready to post. */
+export interface FroggerEventRequest {
+    method: 'POST'
+    /** Unset when the app has no `public.baseUrl`. */
+    baseURL?: string
+    body: string | object
+    headers?: Record<string, string>
+    keepalive: true
+}
+
+/** How an app posts its browser events itself, so they carry its sign-in. */
+export interface FroggerEventSender {
+    /** Read as each event is queued: events that answer differently never share a post. */
+    scope?: () => string | undefined
+    /** A rejection carrying `response.status` is retried or dropped on that status. */
+    send: (path: string, request: FroggerEventRequest, scope: string | undefined) => unknown
+    /** Read as the page goes, when nothing can be awaited. Headers make the post a keepalive fetch, never a beacon. */
+    exitHeaders?: (scope: string | undefined) => Record<string, string> | undefined
+}
+
 export interface EventObjectBatch {
     events: EventObject[]
     app?: { name?: string, version?: string }

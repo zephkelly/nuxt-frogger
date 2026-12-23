@@ -358,7 +358,7 @@ describe('module setup: channels and ingest', () => {
     it('gives a client channel its composable, plugin and route, and tells the browser its name only', async () => {
         await setup({ channels: { audit: {}, activity: { client: true } } })
 
-        expect(imports()).toContain('useFroggerChannel')
+        expect(imports()).toEqual(expect.arrayContaining(['useFroggerChannel', 'setFroggerEventSender']))
         expect(registered(kit.addPlugin)).toContain('./runtime/channels/app/plugins/channels.client')
         expect(registered(kit.addServerHandler)).toContain('/api/_frogger/ingest')
         expect(runtimeConfig().public.frogger.channels).toEqual(['activity'])

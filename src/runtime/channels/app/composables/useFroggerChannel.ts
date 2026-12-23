@@ -1,6 +1,6 @@
 import { useNuxtApp } from '#imports'
 
-import type { ChannelName, EmitOptions, EventData, EventName, EventObject } from '../../../shared/types/channels'
+import type { ChannelName, EmitOptions, EventData, EventName, EventObject, FroggerEventSender } from '../../../shared/types/channels'
 import { useFroggerConfig } from '../../../shared/utils/use-frogger-config'
 import { resolveSession } from '../../../shared/session'
 import { uuidv7 } from '../../../shared/utils/uuid'
@@ -13,6 +13,12 @@ export interface ClientFroggerChannel<C> {
 }
 
 const warned = new Set<string>()
+
+/** Post event batches through the app's own fetch, so they carry its sign-in. Does nothing on the server. */
+export function setFroggerEventSender(sender: FroggerEventSender): void {
+    if (import.meta.server) return
+    getEventQueue(useNuxtApp()).setSender(sender)
+}
 
 export function useFroggerChannel<C extends ChannelName>(channel: C): ClientFroggerChannel<C> {
     const nuxtApp = useNuxtApp()

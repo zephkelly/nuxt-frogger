@@ -127,6 +127,82 @@ describe('client event queue', () => {
     })
 })
 
+describe('an app sender', () => {
+    it('posts each batch in place of $fetch', async () => {
+        setConfig({ baseUrl: 'https://api.test' })
+        const send = vi.fn().mockResolvedValue({})
+        const queue = new EventQueue()
+        queue.setSender({ send })
+        queue.add(event('a'))
+
+        await wait()
+
+        expect(postMock).not.toHaveBeenCalled()
+        const [path, request, scope] = send.mock.calls[0]!
+        expect(path).toBe(INGEST)
+        expect(request).toMatchObject({ method: 'POST', baseURL: 'https://api.test', keepalive: true })
+        expect(names(request.body)).toEqual(['a'])
+        expect(scope).toBeUndefined()
+    })
+
+    it('keeps the events of two scopes in separate posts', async () => {
+        setConfig()
+        let who = 'ana'
+        const send = vi.fn().mockResolvedValue({})
+        const queue = new EventQueue()
+        queue.setSender({ scope: () => who, send })
+        queue.add(event('a'))
+        who = 'ben'
+        queue.add(event('b'))
+
+        await wait()
+
+        expect(send.mock.calls.map(call => [names(call[1].body), call[2]])).toEqual([[['a'], 'ana'], [['b'], 'ben']])
+    })
+
+    it('retries a server failure from the sender and drops a refusal', async () => {
+        setConfig()
+        const send = vi.fn().mockRejectedValueOnce({ response: { status: 503 } }).mockResolvedValue({})
+        const queue = new EventQueue()
+        queue.setSender({ send })
+        queue.add(event('a'))
+        await wait(150)
+        expect(send).toHaveBeenCalledTimes(2)
+
+        send.mockClear()
+        send.mockRejectedValue({ response: { status: 401 } })
+        queue.add(event('b'))
+        await wait(150)
+        expect(send).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves on exit as a keepalive fetch with the scope’s headers, not a beacon', async () => {
+        setConfig({
+            ingest: { path: INGEST, encode: true, shared: true },
+            batch: { maxSize: 100, maxAge: 60_000 },
+        })
+        const fetchMock = vi.fn().mockResolvedValue({})
+        vi.stubGlobal('fetch', fetchMock)
+        const queue = new EventQueue()
+        queue.setSender({
+            scope: () => 'ana',
+            send: vi.fn(),
+            exitHeaders: scope => ({ Authorization: `Bearer ${scope}-token` }),
+        })
+        queue.add(event('a'))
+        await wait(50)
+
+        queue.exitFlush()
+
+        expect(beaconMock).not.toHaveBeenCalled()
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+        const [url, request] = fetchMock.mock.calls[0]!
+        expect(url).toBe(INGEST)
+        expect(request).toMatchObject({ keepalive: true, headers: { Authorization: 'Bearer ana-token' } })
+        expect(names(await decodeBody(request.body))).toEqual(['a'])
+    })
+})
+
 describe('useFroggerChannel', () => {
     it('emits an event with a session on a client channel', async () => {
         setConfig()

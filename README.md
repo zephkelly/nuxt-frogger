@@ -80,6 +80,17 @@ addChannelTransport('audit', { name: 'db', deliver: rows => insert(rows) }, { re
 useFroggerChannel('activity').emit('screen.opened', { screen: 'home' });
 ```
 
+Browser events post with `$fetch` and no sign-in. An app that needs one hands
+frogger its own fetch, in a plugin:
+
+```ts
+setFroggerEventSender({
+    scope: () => userId.value,                 // events of two scopes never share a post
+    send: (path, request) => $myFetch(path, request),
+    exitHeaders: () => ({ Authorization: `Bearer ${token.value}` }),
+});
+```
+
 A `required` transport on a `sync` channel rejects `emit` when it fails, and
 runs in your async context, so it can join an open database transaction.
 Declarative `transports` receive a channel's rows only when they list it in

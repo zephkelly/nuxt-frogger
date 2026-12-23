@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.1.32
+
+[compare changes](https://github.com/zephkelly/nuxt-frogger/compare/v0.1.31...v0.1.32)
+
+### 🏡 Chore
+
+- Activity events route through an activity channel ([3c34e21](https://github.com/zephkelly/nuxt-frogger/commit/3c34e21))
+
+### ❤️ Contributors
+
+- Zephkelly <masterevank@gmail.com>
+
 ## v0.1.31
 
 [compare changes](https://github.com/zephkelly/nuxt-frogger/compare/v0.1.30...v0.1.31)

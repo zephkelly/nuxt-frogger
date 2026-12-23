@@ -1,6 +1,6 @@
 {
   "name": "nuxt-frogger",
-  "version": "0.1.31",
+  "version": "0.1.32",
   "description": "Logging and tracing module for Nuxt applications",
   "repository": {
     "type": "git",

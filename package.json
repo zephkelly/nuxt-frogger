@@ -33,6 +33,10 @@
     "./codec": {
       "types": "./dist/codec/index.d.ts",
       "import": "./dist/codec/index.js"
+    },
+    "./ingest": {
+      "types": "./dist/ingest/index.d.ts",
+      "import": "./dist/ingest/index.js"
     }
   },
   "main": "./dist/module.mjs",
@@ -52,6 +56,9 @@
       ],
       "codec": [
         "./dist/codec/index.d.ts"
+      ],
+      "ingest": [
+        "./dist/ingest/index.d.ts"
       ]
     }
   },

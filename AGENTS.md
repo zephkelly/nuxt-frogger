@@ -35,6 +35,7 @@ zero-setup logger, not a distributed-microservice observability stack.
 | Testing helpers subpath (`nuxt-frogger/testing`) | [src/testing/index.ts](src/testing/index.ts) |
 | Playwright fixtures subpath (`nuxt-frogger/playwright`) | [src/playwright/index.ts](src/playwright/index.ts) |
 | Body codec subpath (`nuxt-frogger/codec`) | [src/codec/index.ts](src/codec/index.ts) |
+| Ingest route body subpath (`nuxt-frogger/ingest`) | [src/ingest/index.ts](src/ingest/index.ts) |
 | Extra build entries for the subpaths | [build.config.ts](build.config.ts) |
 
 Commands (pnpm lockfile present; scripts shell out to npm/nuxi):
@@ -258,7 +259,7 @@ into a keepalive fetch ([app/queue.ts](src/runtime/channels/app/queue.ts)).
   [drain-registry.ts](src/runtime/shared/utils/drain-registry.ts), which `ServerLogQueueService.drain()`
   runs first, while the shared transports are still open.
 
-**Combined route** ([server/api/ingest.post.ts](src/runtime/server/api/ingest.post.ts)) dispatches on
+**Combined route** ([server/api/ingest.post.ts](src/runtime/server/api/ingest.post.ts)) is a one-line wrapper of `handleIngestBatch` ([ingest-route.ts](src/runtime/server/utils/ingest-route.ts)), which `nuxt-frogger/ingest` also exports. Its `transformBatch` option rewrites a log batch after loop detection and before queueing; the queue keeps a row's own `source`, `resource`, `user` and `session`, so a rewrite that replaces identity sets them on each row. It dispatches on
 the `logs` / `metrics` / `events` array. Metrics and channels register their handlers from their own
 server plugins ([ingest-registry.ts](src/runtime/server/utils/ingest-registry.ts)), so the route never
 imports a subsystem that is off. `ingest` set moves `public.endpoint` and the metrics endpoint onto

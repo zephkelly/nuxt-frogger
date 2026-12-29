@@ -8,6 +8,21 @@ import { useFroggerConfig } from '../../shared/utils/use-frogger-config'
 import { safeRequestIp } from './read-bounded-body'
 import { validateLogBatch } from './validate-log-batch'
 
+/**
+ * What a caller may change about a batch before it is queued. Used by an app
+ * route that takes browser batches under its own rules: the module's route
+ * passes none.
+ */
+export interface IngestLogOptions {
+    /**
+     * Rewrites a validated batch before it is queued. The queue keeps any `source`,
+     * `resource`, `user` or `session` a row already carries, so a rewrite that
+     * replaces identity must set it on each row, not only on the envelope.
+     * Runs after loop detection, so a refused batch is never rewritten.
+     */
+    transformBatch?: (batch: LoggerObjectBatch, event: H3Event) => LoggerObjectBatch
+}
+
 interface LoopDetectionResult {
     isLoop: boolean;
     reason?: string;
@@ -95,7 +110,7 @@ function detectLoggingLoop(
 }
 
 /** Accept a parsed log batch, from the log route or the combined one. */
-export function ingestLogBatch(event: H3Event, parsed: unknown): void {
+export function ingestLogBatch(event: H3Event, parsed: unknown, options: IngestLogOptions = {}): void {
     const validation = validateLogBatch(parsed)
     if (!validation.ok) {
         throw createError({
@@ -136,15 +151,17 @@ export function ingestLogBatch(event: H3Event, parsed: unknown): void {
             })
         }
 
-        logBatch.meta = {
-            ...logBatch.meta,
+        const queued = options.transformBatch ? options.transformBatch(logBatch, event) : logBatch
+
+        queued.meta = {
+            ...queued.meta,
             received: {
                 at: Date.now(),
                 ip: safeRequestIp(event),
             },
         }
 
-        ServerLogQueueService.getInstance().enqueueBatch(logBatch)
+        ServerLogQueueService.getInstance().enqueueBatch(queued)
     }
     catch (error: unknown) {
         if (error instanceof H3Error) {

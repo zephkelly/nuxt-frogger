@@ -42,6 +42,13 @@ export default defineBuildConfig({
             ext: 'js',
             pattern: ['**', '!**/*.{spec,test}.{js,cts,mts,ts,jsx,tsx}'],
         },
+        {
+            builder: 'mkdist',
+            input: 'src/ingest/',
+            outDir: 'dist/ingest',
+            ext: 'js',
+            pattern: ['**', '!**/*.{spec,test}.{js,cts,mts,ts,jsx,tsx}'],
+        },
     ],
     // Peer test tooling stays external — never bundled into the subpath output.
     externals: ['vitest', '@nuxt/test-utils', '@playwright/test'],

@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.1.34
+
+[compare changes](https://github.com/zephkelly/nuxt-frogger/compare/v0.1.33...v0.1.34)
+
+### 🚀 Enhancements
+
+- **ingest:** Expose the combined ingest route body as nuxt-frogger/ingest ([caccfab](https://github.com/zephkelly/nuxt-frogger/commit/caccfab))
+
+### ❤️ Contributors
+
+- Zephkelly <masterevank@gmail.com>
+
 ## v0.1.33
 
 [compare changes](https://github.com/zephkelly/nuxt-frogger/compare/v0.1.32...v0.1.33)
